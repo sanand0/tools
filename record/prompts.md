@@ -1,5 +1,71 @@
 # Prompts
 
+## Improve, fix, 21 Nov 2026
+
+<!--
+cd ~/code/tools/
+claude --model opus --effort medium
+-->
+
+You are the owner and long-term maintainer of the `record/` tool. Its design is up to you.
+Fix UI alignment issues. For example, #folder-name isn't vertically centered along with the rest of the text.
+Also, the text makes little sense: "Save to - Choose a folder - record - Change" ... what? Why do we need .plate-sub with audio / camera / screen instead of adding that to the navbar and/or title?
+The camera doesn't even turn on right now. I want to make sure it's robust enough that it'll work even when another browser's using a camera and I turn it off... so when I come back here, I should be able to use the camera again.
+Find and fix not just these, but such / similar / other issues - whatever's broken, inconsistent, inefficient, or no longer needed.
+Fix and test what you’re sure about and list the rest for me to review.
+
+---
+
+Disable "Leaving the window turns camera off" - I might want to record my screen from another window.
+Drop the 3 second countdown for the camera.
+Show the live mic level even before recording.
+Record at the same aspect ratio as the camera.
+Include the confirmation dialogs.
+Center the recording view horizontally, and keep it near the top, vertically. That way, when I'm looking at myself, I'm looking close to the camera. The library can be below.
+(This matters for camera, not for the rest, but might as well keep it consistent.)
+Would controls like a volume boost, aspect ratio, etc. be easy to add? Along such lines, what would be most useful, simple, and should be added if we only want the MOST useful and likely to be used ones to be added?
+Fix and test what you’re sure about and list the rest for me to review.
+
+---
+
+.legend and #title-input still don't seem vertically centered, visually.
+.library is much wider than the recording section - that feels odd.
+The live equalizer when NOT recording the audio is confusing - clearly differentiate when recording is on, e.g. via muted colors, background, or a little box (like the "Paused") showing "Press Record" or something? Whatever'll be clearest.
+Also, while in "Pause" mode we might want to let the equalizer play, so we can check the volume.
+Also, the red Record button upfront feels like recording has started. Is there a way we can make the interface a more intuitive and clear?
+The Record button should ideally toggle with stop or pause... think about how most software does this. Do we need a discard given that we can delete it from the library?
+The volume levels indicator on the camera is a good idea, but overlying it on the camera is confusing: "Will it appear in the final image?" So move it below the camera view, maybe alongside the timer.
+Make the "Paused" display consistent across modes.
+I wasn't able to pick a screen or tab for the Screen recording. How do I do that?
+Also, on my edge tab, all recordings just kept "Waiting for permission..." and I couldn't record until I selected the folder to save to - but no permission window appeared.
+Fix these and any other such issues you can find.
+
+---
+
+The camera looks like it's 4:3... was it supposed to be 16:9 native resolution?
+
+---
+
+Let the user choose between native camera modes and record natively without cropping.
+If there are native audio modes, likewise - let them choose.
+
+---
+
+Add an option, e.g. sliders or dropdowns, to shrink the resolution / quality of the camera and screen recording to reduce the file size.
+Make sure you show an estimate of file size intuitively (e.g. MB/min).
+
+--- <!-- steering -->
+
+If possible, show a preview of what the resulting video will look like, given the current settings. Ideally, the preview will be what we see in the camera / screen views.
+
+---
+
+Allow previewing the screen share recording as well - e.g. at different quality levels.
+That'll require letting the user select WHAT to share, and starting/pausing the recording independently.
+Allow them to change sources mid-way, e.g. when paused or even while recording.
+
+<!-- claude --resume 484889fe-e05c-4250-a91f-6d06e253c971 -->
+
 ## Improve, add video, 21 Oct 2026
 
 <!--

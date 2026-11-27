@@ -59,21 +59,22 @@ kbd {
 
 /* ---------- Layout ---------- */
 
+/* One centred column: the display sits top-centre, just under a laptop's webcam, so you look near the lens. */
 .studio {
   display: grid;
-  gap: 1.5rem;
-  align-items: start;
+  gap: 2rem;
 }
 
-@media (min-width: 1200px) {
-  .studio {
-    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  }
+.device {
+  width: 100%;
+  max-width: 46rem;
+  margin-inline: auto;
+}
 
-  .device {
-    position: sticky;
-    top: 1rem;
-  }
+.library {
+  width: 100%;
+  max-width: 46rem;
+  margin-inline: auto;
 }
 
 .device,
@@ -110,81 +111,6 @@ kbd {
     0 1.5rem 3rem -1.5rem rgb(0 0 0 / 0.8);
 }
 
-.device-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  margin-bottom: 0.85rem;
-}
-
-.plate {
-  display: flex;
-  align-items: baseline;
-  gap: 0.6rem;
-}
-
-.plate-model {
-  font-family: var(--mono-font);
-  font-weight: 700;
-  font-size: 1.05rem;
-  letter-spacing: 0.04em;
-}
-
-.plate-sub {
-  font-family: var(--mono-font);
-  font-size: 0.62rem;
-  color: var(--muted);
-  letter-spacing: 0.06em;
-}
-
-.dest {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem 0.6rem;
-  min-width: 0;
-}
-
-.dest .legend {
-  color: var(--muted);
-}
-
-.dest-name {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-/* Status lamp: a coloured LED plus a short label */
-.lamp {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-family: var(--mono-font);
-  font-size: 0.62rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-}
-
-.lamp::before {
-  content: "";
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--lamp, #8a877f);
-  box-shadow: 0 0 0.4rem var(--lamp, transparent);
-}
-
-.lamp[data-tone="ready"] {
-  --lamp: #2fbf4a;
-}
-
-.lamp[data-tone="warn"] {
-  --lamp: #ffb300;
-}
-
 .chip-button {
   display: inline-flex;
   align-items: center;
@@ -207,6 +133,55 @@ kbd {
   opacity: 0.45;
 }
 
+/* Destination folder: one chip. A lamp shows whether we can still write there. */
+.dest {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.dest .legend {
+  color: var(--muted);
+  line-height: 1;
+}
+
+.folder-chip {
+  min-width: 0;
+  max-width: 18rem;
+  font-weight: 600;
+}
+
+.folder-chip #folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-chip::after {
+  content: "";
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--lamp, transparent);
+  box-shadow: 0 0 0.35rem var(--lamp, transparent);
+}
+
+.folder-chip[data-tone="ready"] {
+  --lamp: #2fbf4a;
+}
+
+.folder-chip[data-tone="warn"] {
+  --lamp: #ffb300;
+}
+
+/* No folder yet: make choosing one the obvious next step */
+.folder-chip[data-tone="off"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* ---------- Display ---------- */
 
 .lcd {
@@ -223,8 +198,41 @@ kbd {
   box-shadow:
     inset 0 0 0 1px rgb(255 255 255 / 0.04),
     inset 0 0.6rem 1.2rem rgb(0 0 0 / 0.6),
-    0 0 0 0.35rem color-mix(in srgb, var(--panel-edge) 70%, transparent);
+    0 0 0 0.35rem var(--lcd-ring, color-mix(in srgb, var(--panel-edge) 70%, transparent));
   font-family: var(--mono-font);
+  /* Audio: big meter. Camera/screen: the picture, with a slim meter beside the timer (never over the picture). */
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "top top"
+    "meter meter"
+    "timer status";
+  align-items: center;
+  column-gap: 1rem;
+  transition: box-shadow 200ms;
+}
+
+[data-mode="camera"] .lcd,
+[data-mode="screen"] .lcd {
+  row-gap: 0.4rem;
+  grid-template-areas:
+    "top top"
+    "stage stage"
+    "timer meter"
+    "status status";
+}
+
+/* The display's bezel lights up red while a take is being recorded, amber while paused */
+[data-state="recording"] .lcd {
+  --lcd-ring: var(--accent);
+}
+
+[data-state="paused"] .lcd {
+  --lcd-ring: #ffc533;
+}
+
+.lcd-top {
+  grid-area: top;
 }
 
 .lcd-row {
@@ -239,10 +247,6 @@ kbd {
 
 .lcd-gap {
   flex: 1;
-}
-
-.lcd-mode {
-  color: var(--lcd-dim);
 }
 
 .lcd-db {
@@ -270,7 +274,7 @@ kbd {
 }
 
 [data-state="starting"] .rec-flag::after {
-  content: "Arming";
+  content: "Starting";
 }
 
 [data-state="countdown"] .rec-flag::after {
@@ -336,23 +340,40 @@ kbd {
   background: color-mix(in srgb, var(--bs-danger) 25%, transparent);
 }
 
+/* Video takes the source's shape (script.js sets --aspect), capped in height so the controls stay on screen */
 .lcd-stage {
+  --aspect: 1.7778;
+  grid-area: stage;
+  display: none;
   position: relative;
-  margin: 0.5rem 0;
-  height: clamp(8rem, 24vh, 13rem);
+  margin: 0.5rem auto;
+  aspect-ratio: var(--aspect);
+  width: min(100%, calc(min(30rem, 58vh) * var(--aspect)));
   border-radius: 0.4rem;
   overflow: hidden;
-  /* faint dot-matrix grid */
-  background:
-    radial-gradient(circle, rgb(255 255 255 / 0.05) 1px, transparent 1.2px) 0 0 / 0.5rem 0.5rem;
+  background: radial-gradient(circle, rgb(255 255 255 / 0.05) 1px, transparent 1.2px) 0 0 / 0.5rem 0.5rem;
 }
 
 [data-mode="camera"] .lcd-stage,
 [data-mode="screen"] .lcd-stage {
-  height: auto;
-  aspect-ratio: 16 / 9;
-  max-height: 26rem;
-  margin-inline: auto;
+  display: block;
+}
+
+.meter {
+  grid-area: meter;
+  position: relative;
+  height: clamp(8rem, 24vh, 13rem);
+  margin: 0.5rem 0;
+  border-radius: 0.4rem;
+  overflow: hidden;
+  /* faint dot-matrix grid */
+  background: radial-gradient(circle, rgb(255 255 255 / 0.05) 1px, transparent 1.2px) 0 0 / 0.5rem 0.5rem;
+}
+
+[data-mode="camera"] .meter,
+[data-mode="screen"] .meter {
+  height: 2.6rem;
+  margin: 0;
 }
 
 #waveform {
@@ -364,14 +385,35 @@ kbd {
   background: linear-gradient(to bottom, transparent 49.6%, rgb(255 255 255 / 0.12) 49.6% 50.4%, transparent 50.4%);
 }
 
-/* In video modes the meter becomes a strip over the bottom of the preview */
-[data-mode="camera"] #waveform,
-[data-mode="screen"] #waveform {
-  inset: auto 0 0 0;
-  height: 3rem;
-  background:
-    linear-gradient(to bottom, transparent 49%, rgb(255 255 255 / 0.12) 49% 51%, transparent 51%),
-    linear-gradient(to top, rgb(0 0 0 / 0.75), transparent);
+/* Says whether the meter is showing a take or just the mic. Same chip in every mode. */
+.meter-note {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 0.2rem 0.6rem;
+  border: 1px solid currentColor;
+  border-radius: 0.25rem;
+  background: rgb(0 0 0 / 0.8);
+  color: var(--lcd-dim);
+  font-size: 0.62rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.meter-note:empty {
+  display: none;
+}
+
+[data-state="paused"] .meter-note {
+  color: var(--bs-warning);
+}
+
+/* Paused video isn't being recorded: dim it, like the meter */
+[data-state="paused"] #preview {
+  opacity: 0.45;
 }
 
 #preview {
@@ -379,6 +421,11 @@ kbd {
   height: 100%;
   object-fit: contain;
   background: #000;
+}
+
+/* Mirror the camera like a selfie view so framing feels natural. The recording itself isn't mirrored. */
+[data-mode="camera"] #preview {
+  transform: scaleX(-1);
 }
 
 .stage-placeholder {
@@ -389,7 +436,7 @@ kbd {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  padding: 1rem 1rem 3.5rem;
+  padding: 1rem;
   text-align: center;
   color: var(--lcd-dim);
   font-size: 0.7rem;
@@ -400,9 +447,26 @@ kbd {
   font-size: 2.2rem;
 }
 
+.stage-placeholder .chip-button {
+  font-family: var(--ui-font);
+}
+
+.stage-placeholder .chip-button i {
+  font-size: inherit;
+}
+
+.stage-placeholder[data-tone="warn"] {
+  color: var(--bs-warning);
+}
+
 [data-mode="camera"] .stage-placeholder:not(.d-none),
 [data-mode="screen"] .stage-placeholder:not(.d-none) {
   display: flex;
+}
+
+[data-mode="camera"] .scale,
+[data-mode="screen"] .scale {
+  display: none;
 }
 
 .scale {
@@ -437,28 +501,8 @@ kbd {
   }
 }
 
-.paused-overlay {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  padding: 0.3rem 0.8rem;
-  border: 1px solid var(--bs-warning);
-  border-radius: 0.25rem;
-  background: rgb(0 0 0 / 0.7);
-  color: var(--bs-warning);
-  font-size: 0.75rem;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-}
-
-.lcd-foot {
-  align-items: baseline;
-  gap: 1rem;
-  text-transform: none;
-}
-
 .lcd-timer {
+  grid-area: timer;
   font-size: clamp(1.9rem, 5vw, 2.6rem);
   font-weight: 500;
   line-height: 1;
@@ -472,7 +516,9 @@ kbd {
 }
 
 .lcd-status {
+  grid-area: status;
   min-width: 0;
+  font-size: 0.7rem;
   color: var(--lcd-dim);
   letter-spacing: 0.02em;
   overflow-wrap: anywhere;
@@ -492,10 +538,24 @@ kbd {
 .deck {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 1rem 1.5rem;
   margin-top: 1.1rem;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1.1rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--panel-edge);
+}
+
+.fields .dest {
+  margin-left: auto;
 }
 
 .mode-keys {
@@ -508,11 +568,10 @@ kbd {
 
 .mode-key {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 0.15rem;
-  min-width: 4.5rem;
-  padding: 0.45rem 0.6rem 0.35rem;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.75rem;
   border-radius: 0.6rem;
   color: var(--muted);
   cursor: pointer;
@@ -524,7 +583,7 @@ kbd {
 }
 
 .mode-key i {
-  font-size: 1.15rem;
+  font-size: 1rem;
 }
 
 .mode-key:hover {
@@ -534,7 +593,9 @@ kbd {
 .btn-check:checked + .mode-key {
   background: var(--key);
   color: var(--ink);
-  box-shadow: 0 1px 0 var(--key-shadow), 0 0 0 1px var(--key-edge);
+  box-shadow:
+    0 1px 0 var(--key-shadow),
+    0 0 0 1px var(--key-edge);
 }
 
 .btn-check:checked + .mode-key i {
@@ -554,6 +615,7 @@ kbd {
 .transport {
   display: flex;
   align-items: flex-end;
+  margin-left: auto;
   gap: clamp(0.6rem, 2vw, 1.1rem);
 }
 
@@ -615,37 +677,42 @@ kbd {
   opacity: 0.5;
 }
 
-/* The one orange key */
+/* Record/Stop. Idle it's a plain key with a red dot, so nothing looks live until you press it.
+   While recording it lights up red and shows a stop square. */
 .key-rec .cap {
   width: 4.4rem;
   height: 4.4rem;
   border-radius: 50%;
-  border-color: color-mix(in srgb, var(--accent) 70%, #000);
-  background: var(--accent);
-  box-shadow:
-    0 0.25rem 0 color-mix(in srgb, var(--accent) 55%, #000),
-    0 0.6rem 1.4rem -0.4rem var(--accent);
 }
 
-.key-rec .cap::after {
-  content: "";
-  width: 1.3rem;
-  height: 1.3rem;
+.rec-glyph {
+  width: 1.5rem;
+  height: 1.5rem;
   border-radius: 50%;
-  background: var(--accent-ink);
+  background: var(--accent);
+  transition:
+    border-radius 150ms,
+    width 150ms,
+    height 150ms;
 }
 
-.key-rec:not(:disabled):hover .cap {
-  border-color: #000;
-}
-
-/* While recording the key stays lit (disabled, but not dimmed) */
 [data-state="recording"] .key-rec .cap,
 [data-state="paused"] .key-rec .cap,
 [data-state="countdown"] .key-rec .cap {
-  opacity: 1;
-  transform: translateY(0.18rem);
-  box-shadow: 0 0 1.6rem 0.1rem var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 70%, #000);
+  background: var(--accent);
+  box-shadow:
+    0 0.2rem 0 color-mix(in srgb, var(--accent) 55%, #000),
+    0 0.6rem 1.4rem -0.4rem var(--accent);
+}
+
+[data-state="recording"] .key-rec .rec-glyph,
+[data-state="paused"] .key-rec .rec-glyph,
+[data-state="countdown"] .key-rec .rec-glyph {
+  width: 1.2rem;
+  height: 1.2rem;
+  border-radius: 0.2rem;
+  background: var(--accent-ink);
 }
 
 [data-state="recording"] .key-rec .cap {
@@ -654,8 +721,14 @@ kbd {
 
 @keyframes glow {
   50% {
-    box-shadow: 0 0 0.4rem 0 var(--accent);
+    box-shadow:
+      0 0.2rem 0 color-mix(in srgb, var(--accent) 55%, #000),
+      0 0 0.4rem 0 var(--accent);
   }
+}
+
+.key[hidden] {
+  display: none;
 }
 
 [data-state="paused"] .key-pause .cap {
@@ -664,20 +737,12 @@ kbd {
   color: #1c1c1a;
 }
 
-.label-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-  margin-top: 1.1rem;
-  padding-top: 1rem;
-  border-top: 1px dashed var(--panel-edge);
-}
-
 /* A tape label you write the take's name on */
 .tape-label {
-  flex: 2 1 16rem;
+  flex: 2 1 14rem;
   display: flex;
-  align-items: center;
+  /* Baseline, not centre: the small caps legend and the input text then sit on the same line */
+  align-items: baseline;
   gap: 0.6rem;
   padding: 0.45rem 0.75rem;
   border-radius: 0.5rem;
@@ -691,6 +756,7 @@ kbd {
 
 .tape-label .legend {
   color: var(--muted);
+  line-height: 1;
 }
 
 .tape-label input {
@@ -709,7 +775,7 @@ kbd {
 }
 
 .device-select {
-  flex: 1 1 11rem;
+  flex: 1 1 10rem;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -748,7 +814,7 @@ kbd {
 
 .library-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.75rem;
   margin-bottom: 0.75rem;
 }
@@ -813,7 +879,7 @@ kbd {
 
 .take-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 0.55rem;
   min-width: 0;
 }
@@ -840,7 +906,8 @@ kbd {
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--ink);
-  overflow-wrap: anywhere;
+  /* Break at the hyphens in timestamps, not mid-word */
+  overflow-wrap: break-word;
 }
 
 .take-name-input {
@@ -853,6 +920,14 @@ kbd {
   font-family: var(--mono-font);
   font-size: 0.72rem;
   outline: none;
+}
+
+.take-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
 }
 
 .take-meta {
@@ -922,12 +997,13 @@ kbd {
 }
 
 @media (max-width: 575.98px) {
-  .deck {
-    justify-content: center;
-  }
-
   .mode-keys {
     width: 100%;
+  }
+
+  .fields .dest {
+    width: 100%;
+    margin-left: 0;
   }
 
   .mode-key {
@@ -947,6 +1023,11 @@ kbd {
   .device-select {
     flex: 1 1 100%;
   }
+
+  .transport {
+    width: 100%;
+    justify-content: center;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -956,4 +1037,167 @@ kbd {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ---------- Confirmation ---------- */
+
+.confirm {
+  max-width: min(26rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--panel-edge);
+  border-radius: 1rem;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1.5rem 3rem -1rem rgb(0 0 0 / 0.5);
+}
+
+.confirm::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+.confirm[open] {
+  animation: rise 160ms ease-out;
+}
+
+.confirm p {
+  margin: 0 0 1rem;
+  overflow-wrap: break-word;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.confirm-ok {
+  border-color: var(--bs-danger, #dc3545);
+  background: var(--bs-danger, #dc3545);
+  color: #fff;
+}
+
+.confirm-ok:hover:not(:disabled) {
+  border-color: #000;
+}
+
+/* ---------- Unsaved take ---------- */
+
+.save-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-top: 1rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid #ffb300;
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, #ffb300 12%, transparent);
+}
+
+.save-fallback.d-none {
+  display: none;
+}
+
+.save-fallback > span {
+  flex: 1 1 14rem;
+}
+
+.save-fallback .chip-button {
+  text-decoration: none;
+}
+
+/* ---------- Video size, frame rate, quality ---------- */
+
+.video-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-top: 1rem;
+}
+
+.video-settings[hidden],
+.video-settings .device-select[hidden] {
+  display: none;
+}
+
+.video-settings .device-select {
+  flex: 1 1 12rem;
+}
+
+.slider {
+  flex: 1 1 9rem;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas:
+    "label value"
+    "range range";
+  align-items: baseline;
+  gap: 0.1rem 0.5rem;
+  min-width: 0;
+}
+
+.slider .legend {
+  grid-area: label;
+  color: var(--muted);
+}
+
+.slider output {
+  grid-area: value;
+  justify-self: end;
+  font-family: var(--mono-font);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.slider input {
+  grid-area: range;
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+/* File size per minute, next to the Record key, in every mode */
+.estimate {
+  display: grid;
+  justify-items: end;
+  gap: 0.15rem;
+  margin-left: auto;
+  cursor: help;
+}
+
+.estimate .legend {
+  color: var(--muted);
+}
+
+.estimate strong {
+  font-family: var(--mono-font);
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.estimate + .transport {
+  margin-left: 0;
+}
+
+/* Screen mode: what's shared, with Change and Stop */
+.share-controls {
+  flex: 1 1 12rem;
+  display: flex;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.share-controls[hidden] {
+  display: none;
+}
+
+.share-controls #share-button {
+  flex: 1;
+  min-width: 0;
+}
+
+#share-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

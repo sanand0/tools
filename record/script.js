@@ -10,7 +10,6 @@ const MIN_DB = -60;
 const SILENT_DB = -50;
 const SILENT_MS = 3000;
 const AUDIO_MIME_TYPE = "audio/webm;codecs=opus";
-const AUDIO_BITS_PER_SECOND = 12_000;
 // AV1 compresses best at very low bitrates; Chromium supports it in MediaRecorder from M113+. VP9/VP8 are fallbacks.
 const VIDEO_MIME_TYPES = ["video/webm;codecs=av01,opus", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus"];
 const LIST_LIMIT = 10;
@@ -23,15 +22,22 @@ const MODES = {
   audio: { icon: "mic-fill", countdown: 0 },
   camera: {
     icon: "camera-video-fill",
-    countdown: 3,
-    videoBitsPerSecond: 48_000,
-    video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15, max: 15 } },
+    // No countdown: the live preview already lets you frame the shot.
+    countdown: 0,
+    // The preview holds the camera in a native mode (see CAMERA_SIZES); the recording is scaled from it.
+    frameRate: { ideal: 30 },
+    // Only if native sizes can't be detected: 16:9, which Chrome scales down from a native mode without cropping
+    // (asking for 4:3 made Chrome pick 640×360 and cut off its sides).
+    video: {
+      width: { ideal: 426 },
+      height: { ideal: 240 },
+      aspectRatio: { ideal: 16 / 9 },
+      frameRate: { ideal: 15, max: 15 },
+    },
   },
   screen: {
     icon: "display",
     countdown: 3,
-    videoBitsPerSecond: 96_000,
-    video: { width: { max: 1280 }, height: { max: 720 }, frameRate: { ideal: 5, max: 5 } },
     // "detail" tells the encoder to keep text sharp and drop frames instead of resolution.
     contentHint: "detail",
   },
@@ -118,6 +124,389 @@ export function classifyLevel(db) {
   return { label: "Quiet", color: "secondary" };
 }
 
+/**
+ * Common camera capture sizes, smallest first. Cameras report only their largest size, so these are tried one by one
+ * to find the native modes (the ones the camera delivers without the browser scaling or cropping).
+ */
+export const CAMERA_SIZES = [
+  [160, 120],
+  [176, 144],
+  [320, 180],
+  [320, 240],
+  [352, 288],
+  [424, 240],
+  [640, 360],
+  [640, 480],
+  [800, 448],
+  [800, 600],
+  [848, 480],
+  [960, 540],
+  [1024, 576],
+  [1024, 768],
+  [1280, 720],
+  [1280, 800],
+  [1280, 960],
+  [1600, 900],
+  [1920, 1080],
+  [2560, 1440],
+  [2592, 1944],
+  [3840, 2160],
+];
+
+const ASPECTS = [
+  [16 / 9, "16:9"],
+  [16 / 10, "16:10"],
+  [4 / 3, "4:3"],
+  [5 / 4, "5:4"],
+  [3 / 2, "3:2"],
+  [11 / 9, "11:9"],
+  [1, "1:1"],
+  [21 / 9, "21:9"],
+];
+
+/** "16:9", "4:3", etc. Sizes like 848×480 are within 1% of 16:9 and labelled so. @param {number} width @param {number} height */
+export function aspectLabel(width, height) {
+  const ratio = width / height;
+  const known = ASPECTS.find(([aspect]) => Math.abs(ratio - aspect) / aspect < 0.01);
+  if (known) return known[1];
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const divisor = gcd(width, height);
+  return width / divisor + ":" + height / divisor;
+}
+
+/**
+ * The size, frame rate and quality choices for video, smallest first (the order of the sliders).
+ * Camera sizes are fractions of the chosen native mode; screen sizes are a maximum height.
+ */
+export const VIDEO_CHOICES = {
+  camera: { size: [1 / 4, 1 / 3, 1 / 2, 3 / 4, 1], fps: [5, 10, 15, 30] },
+  screen: { size: [360, 540, 720, 1080], fps: [2, 5, 10, 15] },
+};
+
+export const QUALITIES = [
+  { label: "Low", factor: 0.5 },
+  { label: "Medium", factor: 1 },
+  { label: "High", factor: 2 },
+];
+
+/** The defaults: camera at ½ native size and 15 fps; screen at 720p and 5 fps (text stays legible); medium quality. */
+export const VIDEO_DEFAULTS = {
+  camera: { size: 1 / 2, fps: 15, quality: 1 },
+  screen: { size: 720, fps: 5, quality: 1 },
+};
+
+// Medium quality's bits per pixel per frame: the original 48 kbps at 426×240, 15 fps for the camera, and
+// 96 kbps at 1280×720, 5 fps for the screen (which changes little between frames).
+const BITS_PER_PIXEL = { camera: 48_000 / (426 * 240 * 15), screen: 96_000 / (1280 * 720 * 5) };
+
+/**
+ * Video bitrate for a size, frame rate and quality (index into QUALITIES). Proportional to pixels × frames, so a
+ * smaller size or lower frame rate saves space at the same per-pixel quality.
+ * @param {"camera"|"screen"} kind @param {number} width @param {number} height @param {number} fps @param {number} quality
+ */
+export function videoBitrate(kind, width, height, fps, quality) {
+  const bits = BITS_PER_PIXEL[kind] * width * height * fps * QUALITIES[quality].factor;
+  return Math.max(16_000, Math.round(bits / 1000) * 1000);
+}
+
+/** A native size scaled down, keeping its shape, with the even dimensions encoders want. @param {number[]} size @param {number} scale */
+export function scaledSize([width, height], scale) {
+  const even = (value) => Math.max(2, 2 * Math.round((value * scale) / 2));
+  return [even(width), even(height)];
+}
+
+/** File size per minute at a bitrate, e.g. "0.09 MB/min" or "1.2 MB/min". @param {number} bitsPerSecond */
+export function formatPerMinute(bitsPerSecond) {
+  const megabytes = (bitsPerSecond * 60) / 8 / 1_000_000;
+  const digits = megabytes < 0.1 ? 2 : megabytes < 10 ? 1 : 0;
+  return megabytes.toFixed(digits) + " MB/min";
+}
+
+/** Native modes for the picker: wider shapes first, then smallest first, without duplicates. @param {number[][]} modes */
+export function sortCameraModes(modes) {
+  const unique = [...new Map(modes.map(([w, h]) => [w + "x" + h, [w, h]])).values()];
+  // Group by the labelled shape, not the exact ratio, so 848×480 sits with the other 16:9 sizes.
+  const shape = ([w, h]) => ASPECTS.find(([aspect]) => Math.abs(w / h - aspect) / aspect < 0.01)?.[0] ?? w / h;
+  return unique.sort((a, b) => shape(b) - shape(a) || a[0] * a[1] - b[0] * b[1]);
+}
+
+/** The mode used until the user picks one: the smallest 16:9 mode (most video is 16:9), else the smallest. @param {number[][]} modes */
+export function defaultCameraMode(modes) {
+  const bySize = [...modes].sort((a, b) => a[0] * a[1] - b[0] * b[1]);
+  return bySize.find(([w, h]) => aspectLabel(w, h) === "16:9") ?? bySize[0] ?? null;
+}
+
+/**
+ * Microphone modes. Mics capture at one native rate (usually 48 kHz, which Opus uses anyway), so the real choices are
+ * the browser's voice processing and, with processing off, mono or stereo.
+ */
+export const MIC_MODES = {
+  voice: {
+    label: "Voice · mono",
+    title: "Echo cancellation and noise suppression, mono, 12 kbps. Best for speech.",
+    processing: true,
+    channels: 1,
+    bitrate: 12_000,
+  },
+  raw: {
+    label: "Raw · mono",
+    title: "The mic's own sound with no processing, mono, 24 kbps. For music or ambient sound.",
+    processing: false,
+    channels: 1,
+    bitrate: 24_000,
+  },
+  stereo: {
+    label: "Raw · stereo",
+    title: "The mic's own sound with no processing, stereo, 48 kbps. Needs a stereo mic.",
+    processing: false,
+    channels: 2,
+    bitrate: 48_000,
+  },
+};
+
+/** The MIC_MODES a mic supports, from MediaStreamTrack.getCapabilities(). @param {any} capabilities */
+export function micModesFor(capabilities) {
+  if (!capabilities) return ["voice"];
+  const canDisable = (key) => !Array.isArray(capabilities[key]) || capabilities[key].includes(false);
+  if (!canDisable("echoCancellation") || !canDisable("noiseSuppression")) return ["voice"];
+  // Chrome only delivers stereo with processing off, so stereo is a raw mode.
+  return (capabilities.channelCount?.max ?? 1) >= 2 ? ["voice", "raw", "stereo"] : ["voice", "raw"];
+}
+
+/**
+ * Groups getUserMedia errors into what the user can do about them.
+ * "busy" (another app or browser holds the device) is worth retrying; the others need the user to act.
+ * @param {unknown} error
+ */
+export function mediaErrorKind(error) {
+  const name = error instanceof Error ? error.name : "";
+  if (["NotReadableError", "AbortError", "TrackStartError"].includes(name)) return "busy";
+  if (["NotAllowedError", "SecurityError", "PermissionDeniedError"].includes(name)) return "blocked";
+  if (["NotFoundError", "OverconstrainedError", "DevicesNotFoundError"].includes(name)) return "missing";
+  return "error";
+}
+
+/**
+ * Keeps a live camera or mic stream open while it's wanted, and only then, so the device is free for other apps otherwise.
+ * If the device is busy, it retries every `retryMs` until it's free or no longer wanted.
+ * If the stream dies (unplugged, taken by the OS), it reopens it.
+ * @param {{open: () => Promise<MediaStream>, onState: (state: string, stream: MediaStream|null, error?: unknown) => void, retryMs?: number}} options
+ */
+export function createLivePreview({ open, onState, retryMs = 2000 }) {
+  /** @type {MediaStream|null} */
+  let stream = null;
+  let wanted = false;
+  let pending = false;
+  // Bumped whenever the desired state changes, so a slow getUserMedia from an older request is discarded.
+  let generation = 0;
+  let retryTimer = 0;
+
+  /** @param {MediaStream|null} s */
+  const stopTracks = (s) => s?.getTracks().forEach((track) => track.stop());
+
+  /** @type {Promise<void>} The latest acquire, so callers can wait for a restart to finish. */
+  let current = Promise.resolve();
+  const acquire = () => (current = acquireNow());
+  const acquireNow = async () => {
+    const gen = ++generation;
+    clearTimeout(retryTimer);
+    pending = true;
+    onState("starting", null);
+    try {
+      const opened = await open();
+      if (gen !== generation || !wanted) return stopTracks(opened);
+      stream = opened;
+      for (const track of opened.getTracks())
+        track.addEventListener("ended", () => {
+          if (stream !== opened) return;
+          stream = null;
+          if (wanted) acquire();
+        });
+      onState("live", opened);
+    } catch (error) {
+      if (gen !== generation || !wanted) return;
+      const kind = mediaErrorKind(error);
+      onState(kind, null, error);
+      if (kind === "busy") retryTimer = setTimeout(acquire, retryMs);
+    } finally {
+      if (gen === generation) pending = false;
+    }
+  };
+
+  const release = () => {
+    generation++;
+    pending = false;
+    clearTimeout(retryTimer);
+    stopTracks(stream);
+    stream = null;
+  };
+
+  return {
+    /** Turns the preview on or off. Idempotent. @param {boolean} on */
+    set(on) {
+      if (on === wanted && (!on || stream || pending)) return;
+      wanted = on;
+      if (on) acquire();
+      else {
+        release();
+        onState("off", null);
+      }
+    },
+    /** Reopens the device, e.g. after picking another one or pressing "Try again". */
+    restart() {
+      if (!wanted) return;
+      release();
+      acquire();
+    },
+    /** Resolves once a pending (re)start has finished, live or not. */
+    settled() {
+      return current;
+    },
+  };
+}
+
+const PREVIEW_CODECS = ["av01.0.08M.08", "vp09.00.41.08", "vp8"];
+
+/** The first codec this browser can both encode and decode at these settings, for the preview. */
+async function pickPreviewCodec(config) {
+  if (!window.VideoEncoder || !window.VideoDecoder) return null;
+  for (const codec of PREVIEW_CODECS) {
+    const encodable = await VideoEncoder.isConfigSupported({ ...config, codec }).catch(() => ({}));
+    const decodable = await VideoDecoder.isConfigSupported({ codec }).catch(() => ({}));
+    if (encodable.supported && decodable.supported) return codec;
+  }
+  return null;
+}
+
+/**
+ * Where to draw a source in a frame of another shape: as large as fits, centred (letterboxed), never cropped.
+ * @param {number} sourceWidth @param {number} sourceHeight @param {number} width @param {number} height
+ */
+export function containRect(sourceWidth, sourceHeight, width, height) {
+  const scale = Math.min(width / sourceWidth, height / sourceHeight);
+  const w = Math.round(sourceWidth * scale);
+  const h = Math.round(sourceHeight * scale);
+  return { x: Math.round((width - w) / 2), y: Math.round((height - h) / 2), width: w, height: h };
+}
+
+/**
+ * Turns a camera or screen track into the video that gets recorded, and a preview of how it will look.
+ *
+ * Chrome's "scaled" tracks still carry full-size frames (only labelled with a smaller display size), and MediaRecorder
+ * encodes the full size. So each frame is drawn onto a canvas at the chosen size, at most `fps` times a second. That
+ * `output` track is what's recorded. The `previewStream` is the same frames encoded at the recording's bitrate and
+ * decoded again, so it shows the recording's size, frame rate and compression. Without WebCodecs, it's `output`.
+ *
+ * `setSource` swaps the input while `output` stays the same track, so a recording can change camera or screen
+ * mid-way (MediaRecorder can't change tracks). A source of another shape is letterboxed.
+ * Returns null without MediaStreamTrackProcessor/Generator; callers then use the source as is.
+ * @param {MediaStreamTrack} source @param {{width: number, height: number, fps: number, bitrate: number}} options
+ */
+async function createVideoPipeline(source, { width, height, fps, bitrate }) {
+  if (!window.MediaStreamTrackProcessor || !window.MediaStreamTrackGenerator || !window.OffscreenCanvas) return null;
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext("2d", { alpha: false });
+  const output = new MediaStreamTrackGenerator({ kind: "video" });
+  const outputWriter = output.writable.getWriter();
+
+  const codec = await pickPreviewCodec({ width, height, bitrate, framerate: fps, latencyMode: "realtime" });
+  if (source.readyState !== "live") return null;
+  /** @type {any} */
+  let preview = null;
+  let encoder = null;
+  let decoder = null;
+  let config = null;
+  if (codec) {
+    preview = new MediaStreamTrackGenerator({ kind: "video" });
+    const previewWriter = preview.writable.getWriter();
+    decoder = new VideoDecoder({
+      output: (frame) => previewWriter.write(frame).catch(() => frame.close()),
+      error: (error) => console.warn("Preview decoder", error),
+    });
+    decoder.configure({ codec });
+    config = { codec, width, height, bitrate, framerate: fps, latencyMode: "realtime" };
+    encoder = new VideoEncoder({
+      output: (chunk) => decoder.state === "configured" && decoder.decode(chunk),
+      error: (error) => console.warn("Preview encoder", error),
+    });
+    encoder.configure(config);
+  }
+
+  const interval = 1_000_000 / fps;
+  let last = -Infinity;
+  let stopped = false;
+  let keyFrame = true;
+  let count = 0;
+  /** @type {ReadableStreamDefaultReader<VideoFrame>|null} */
+  let reader = null;
+
+  /** Reads one source until it ends or is swapped out. */
+  const pump = async (current) => {
+    while (!stopped && current === reader) {
+      const { value: frame, done } = await current.read();
+      if (done) break;
+      // Keep at most `fps` frames a second (timestamps are in microseconds; a new source may restart them).
+      if (stopped || current !== reader || (frame.timestamp >= last && frame.timestamp - last < interval * 0.9)) {
+        frame.close();
+        continue;
+      }
+      last = frame.timestamp;
+      const box = containRect(frame.displayWidth, frame.displayHeight, width, height);
+      if (box.width !== width || box.height !== height) context.fillRect(0, 0, width, height);
+      context.drawImage(frame, box.x, box.y, box.width, box.height);
+      // Timestamps must keep rising across sources, so number frames by the pipeline's own clock.
+      const scaled = new VideoFrame(canvas, { timestamp: Math.round(performance.now() * 1000) });
+      frame.close();
+      // The preview skips frames rather than fall behind; the recording gets every one.
+      if (encoder?.state === "configured" && encoder.encodeQueueSize <= 1 && decoder.decodeQueueSize <= 2) {
+        encoder.encode(scaled, { keyFrame: keyFrame || count % 300 === 0 });
+        keyFrame = false;
+        count++;
+      }
+      await outputWriter.write(scaled);
+    }
+  };
+
+  /** @param {MediaStreamTrack} track */
+  const setSource = (track) => {
+    const previous = reader;
+    reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    last = -Infinity;
+    previous?.cancel().catch(() => {});
+    pump(reader).catch((error) => console.warn("Video pipeline source stopped", error));
+  };
+  setSource(source);
+
+  const pipeline = {
+    source,
+    width,
+    height,
+    fps,
+    output,
+    previewStream: new MediaStream([preview ?? output]),
+    /** Feeds another camera or screen into the same output. @param {MediaStreamTrack} track */
+    setSource(track) {
+      pipeline.source = track;
+      setSource(track);
+    },
+    /** @param {number} bitsPerSecond */
+    setBitrate(bitsPerSecond) {
+      if (encoder?.state !== "configured") return;
+      config = { ...config, bitrate: bitsPerSecond };
+      encoder.configure(config);
+      keyFrame = true;
+    },
+    stop() {
+      stopped = true;
+      reader?.cancel().catch(() => {});
+      for (const codecs of [encoder, decoder]) if (codecs && codecs.state !== "closed") codecs.close();
+      preview?.stop();
+      output.stop();
+    },
+  };
+  return pipeline;
+}
+
 /** @param {number} ms */
 function formatDuration(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -126,11 +515,7 @@ function formatDuration(ms) {
   const seconds = total % 60;
   if (hours) {
     return (
-      String(hours).padStart(2, "0") +
-      ":" +
-      String(minutes).padStart(2, "0") +
-      ":" +
-      String(seconds).padStart(2, "0")
+      String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0")
     );
   }
   return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
@@ -223,34 +608,51 @@ function saveSetting(key, value) {
 async function init() {
   const $ = (selector) => document.querySelector(selector);
   const folderName = $("#folder-name");
-  const folderStatus = $("#folder-status");
   const folderButton = $("#folder-button");
-  const folderButtonText = folderButton.querySelector("span");
   const modeInputs = [...document.querySelectorAll('input[name="mode"]')];
   const device = $("#device");
-  const lcdMode = $("#lcd-mode");
   const stagePlaceholder = $("#stage-placeholder");
   const stageHint = $("#stage-hint");
+  const cameraRetry = $("#camera-retry");
+  const shareStart = $("#share-start");
+  const shareControls = $("#share-controls");
+  const shareButton = $("#share-button");
+  const shareLabel = $("#share-label");
+  const shareStop = $("#share-stop");
   const preview = $("#preview");
   const countdown = $("#countdown");
   const canvas = $("#waveform");
   const ctx = canvas.getContext("2d");
   const recordButton = $("#record-button");
+  const recordButtonText = recordButton.querySelector(".legend span");
+  const recordButtonKey = recordButton.querySelector(".legend kbd");
   const pauseButton = $("#pause-button");
   const pauseButtonText = pauseButton.querySelector(".legend span");
   const pauseIcon = pauseButton.querySelector("i");
-  const stopButton = $("#stop-button");
-  const discardButton = $("#discard-button");
+  const meterNote = $("#meter-note");
   const timer = $("#timer");
   const recordingStatus = $("#recording-status");
   const peakLabel = $("#peak-db");
   const levelBadge = $("#level-badge");
-  const pausedOverlay = $("#paused-overlay");
   const titleInput = $("#title-input");
   const micSelect = $("#mic-select");
   const cameraSelect = $("#camera-select");
   const cameraSelectColumn = $("#camera-select-column");
+  const formatSelect = $("#format-select");
+  const videoSettingsRow = $("#video-settings");
+  const formatSelectColumn = $("#format-select-column");
+  const sizeRange = $("#size-range");
+  const sizeValue = $("#size-value");
+  const fpsRange = $("#fps-range");
+  const fpsValue = $("#fps-value");
+  const qualityRange = $("#quality-range");
+  const qualityValue = $("#quality-value");
+  const estimate = $("#estimate");
+  const estimateValue = $("#estimate-value");
+  const micModeSelect = $("#mic-mode-select");
   const saveFallback = $("#save-fallback");
+  const saveFallbackText = $("#save-fallback-text");
+  const saveRetry = $("#save-retry");
   const downloadFallback = $("#download-fallback");
   const recordingsList = $("#recordings-list");
   const recordingsEmpty = $("#recordings-empty");
@@ -258,22 +660,31 @@ async function init() {
   const refreshButton = $("#refresh-button");
   const reconnectButton = $("#reconnect-button");
   const showAllButton = $("#show-all-button");
+  const stage = $(".lcd-stage");
+  const confirmDialog = $("#confirm-dialog");
+  const confirmMessage = $("#confirm-message");
+  const confirmOk = $("#confirm-ok");
 
   if (!window.showDirectoryPicker || !window.MediaRecorder || !window.AudioContext) {
     recordButton.disabled = true;
     folderButton.disabled = true;
     recordingStatus.textContent = "This tool needs a recent desktop Chrome or Edge browser.";
+    recordingStatus.classList.add("warn");
     return;
   }
 
   /** @type {FileSystemDirectoryHandle|null} */
   let directoryHandle = null;
-  /** @type {FileSystemDirectoryHandle|null} */
-  let recordingDirectory = null;
   /** @type {MediaRecorder|null} */
   let recorder = null;
-  /** @type {MediaStream[]} Every captured source stream, so cleanup can stop camera/screen/mic lights. */
-  let streams = [];
+  /** @type {MediaStream|null} The shared screen, window, or tab. Kept across takes until the user stops sharing. */
+  let screenStream = null;
+  /** @type {MediaStreamAudioDestinationNode|null} The take's audio: the mic (and shared tab audio), whichever is live. */
+  let recordMix = null;
+  /** @type {MediaStreamAudioSourceNode|null} */
+  let screenAudioSource = null;
+  /** The mode the take started in (it names the file); sources can change mid-take. */
+  let takeKind = "audio";
   /** @type {AudioContext|null} */
   let audioContext = null;
   /** @type {AnalyserNode|null} */
@@ -303,35 +714,538 @@ async function init() {
   let totalPaused = 0;
   let stoppedAt = 0;
   let fallbackUrl = "";
+  /** @type {{blob: Blob, filename: string}|null} A finished take that isn't in the folder yet. */
+  let pendingSave = null;
+  /** @type {Promise<any>|null} The WebM duration fixer, loaded when a recording starts so stopping is quick. */
+  let durationFixer = null;
+  /** @type {MediaStream|null} The camera, owned by cameraPreview. Recording reads from it; it isn't handed over. */
+  let cameraStream = null;
+  let cameraState = "off";
+  /** @type {MediaStream|null} The mic, owned by micPreview. Recording reads from it via the audio graph. */
+  let micStream = null;
+  /** @type {MediaStream|null} The mic stream the level meter is listening to. */
+  let meterStream = null;
+  /** @type {MediaStreamAudioSourceNode|null} */
+  let micSource = null;
+  let micState = "off";
+  let micMode = MIC_MODES[loadSetting("record-mic-mode")] ? loadSetting("record-mic-mode") : "voice";
+  /** @type {number[][]|null} Native sizes of the current camera, or null while unknown. */
+  let cameraModes = null;
+  /** Size, frame rate and quality per video mode, remembered across visits. */
+  const videoSettings = (() => {
+    let saved = {};
+    try {
+      saved = JSON.parse(loadSetting("record-video-settings") || "{}");
+    } catch {
+      // Ignore a corrupt setting; the defaults apply.
+    }
+    const valid = (kind, key, value) =>
+      key === "quality" ? QUALITIES[value] !== undefined : VIDEO_CHOICES[kind][key].includes(value);
+    return Object.fromEntries(
+      ["camera", "screen"].map((kind) => [
+        kind,
+        Object.fromEntries(
+          Object.entries(VIDEO_DEFAULTS[kind]).map(([key, value]) => [
+            key,
+            valid(kind, key, saved[kind]?.[key]) ? saved[kind][key] : value,
+          ]),
+        ),
+      ]),
+    );
+  })();
+
+  const idleTitle = () => "Record · " + mode[0].toUpperCase() + mode.slice(1);
+
+  // Shape the stage like the video (camera or shared screen) once its size is known.
+  preview.addEventListener("resize", () => {
+    if (preview.videoWidth && preview.videoHeight)
+      stage.style.setProperty("--aspect", (preview.videoWidth / preview.videoHeight).toFixed(4));
+  });
+
+  /** Shows a stream on the stage, or the placeholder when there's none. @param {MediaStream|null} stream */
+  const showVideo = (stream) => {
+    preview.srcObject = stream;
+    preview.classList.toggle("d-none", !stream);
+    stagePlaceholder.classList.toggle("d-none", !!stream);
+  };
+
+  const CAMERA_HINTS = {
+    live: "",
+    off: "The camera turns off while this tab is hidden.",
+    starting: "Turning on the camera… Allow access if the browser asks.",
+    busy: "The camera is in use by another app. It will turn on here as soon as that app releases it.",
+    blocked: "Camera access is blocked. Allow it from the site settings in the address bar, then try again.",
+    missing: "No camera found. Connect one or pick another camera below.",
+  };
+
+  /** Updates the stage placeholder to explain what's (not) on screen. @param {unknown} [error] */
+  const renderStageHint = (error) => {
+    const camera = mode === "camera";
+    stagePlaceholder.querySelector("i").className = "bi bi-" + (camera ? "camera-video" : "display");
+    stageHint.textContent = camera
+      ? (CAMERA_HINTS[cameraState] ??
+        "Could not start the camera: " + (error instanceof Error ? error.message : String(error)))
+      : "Choose a screen, window, or tab to preview it here before you record.";
+    stagePlaceholder.dataset.tone = camera && !["off", "starting", "live"].includes(cameraState) ? "warn" : "";
+    cameraRetry.classList.toggle("d-none", !camera || ["off", "starting", "live"].includes(cameraState));
+    shareStart.classList.toggle("d-none", mode !== "screen" || !!screenStream);
+  };
+
+  /** True if a remembered device ID no longer works, so the default device should be used instead. */
+  const isStaleDevice = (error) =>
+    error instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(error.name);
+
+  const cameraKey = () => cameraSelect.value || "default";
+
+  /** Remembered native sizes per camera, since detecting them takes a couple of seconds. */
+  const loadCameraModes = (key) => {
+    try {
+      const modes = JSON.parse(loadSetting("record-camera-modes:" + key) || "null");
+      return Array.isArray(modes) && modes.length ? modes : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Finds the camera's native sizes by asking for each common size with browser scaling turned off. */
+  const detectCameraModes = async (deviceId) => {
+    if (!navigator.mediaDevices.getSupportedConstraints?.().resizeMode) return [];
+    const modes = [];
+    for (const [width, height] of CAMERA_SIZES) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+            width: { exact: width },
+            height: { exact: height },
+            resizeMode: { exact: "none" },
+          },
+        });
+        stream.getTracks().forEach((track) => track.stop());
+        modes.push([width, height]);
+      } catch (error) {
+        // A size the camera lacks is "overconstrained". Anything else (busy, blocked) means we can't detect now.
+        if (error?.name !== "OverconstrainedError") throw error;
+      }
+    }
+    return modes;
+  };
+
+  /** Fills the format picker with the camera's native sizes and selects the remembered (or default) one. */
+  const renderFormats = () => {
+    if (!cameraModes) {
+      formatSelect.replaceChildren(new Option("Detecting formats…", ""));
+      return;
+    }
+    const options = sortCameraModes(cameraModes).map(
+      ([width, height]) => new Option(`${width}×${height} · ${aspectLabel(width, height)}`, width + "x" + height),
+    );
+    if (!options.length) options.push(new Option("Auto · 426×240 · 16:9", ""));
+    options.push(new Option("Detect formats again", "redetect"));
+    formatSelect.replaceChildren(...options);
+    const saved = loadSetting("record-camera-format:" + cameraKey());
+    const fallback = defaultCameraMode(cameraModes);
+    formatSelect.value = options.some((option) => option.value === saved && saved)
+      ? saved
+      : fallback
+        ? fallback.join("x")
+        : "";
+    renderVideoSettings();
+  };
+
+  /** The native size the camera is held at (the chosen format), or Auto's 426×240. */
+  const nativeCameraSize = () => {
+    // The size the camera actually opened at wins: if another tab holds the camera in another mode, that's the mode.
+    const held = cameraStream?.getVideoTracks()[0]?.getSettings();
+    if (held?.width && held?.height) return [held.width, held.height];
+    const [width, height] = formatSelect.value.split("x").map(Number);
+    return width && height ? [width, height] : [426, 240];
+  };
+
+  /** The size a recording will be: camera scaled from its native size; screen as a 16:9 screen at the chosen height. */
+  const recordingSize = (kind) => {
+    const { size } = videoSettings[kind];
+    const shared = kind === "screen" && screenStream?.getVideoTracks()[0];
+    if (shared) return targetFor("screen", shared).size;
+    return kind === "camera" ? scaledSize(nativeCameraSize(), size) : [2 * Math.round((size * 16) / 9 / 2), size];
+  };
+
+  /** Shows the sliders for the current video mode, and the file size per minute for every mode. */
+  const renderVideoSettings = () => {
+    const audioBitrate = MIC_MODES[micMode].bitrate;
+    const kind = mode === "audio" ? null : mode;
+    let videoBitrateEstimate = 0;
+    if (kind) {
+      const choices = VIDEO_CHOICES[kind];
+      const settings = videoSettings[kind];
+      const [width, height] = recordingSize(kind);
+      sizeRange.max = String(choices.size.length - 1);
+      sizeRange.value = String(choices.size.indexOf(settings.size));
+      sizeValue.textContent = kind === "camera" ? width + "×" + height : settings.size + "p";
+      sizeRange.setAttribute("aria-valuetext", sizeValue.textContent);
+      fpsRange.max = String(choices.fps.length - 1);
+      fpsRange.value = String(choices.fps.indexOf(settings.fps));
+      fpsValue.textContent = settings.fps + " fps";
+      fpsRange.setAttribute("aria-valuetext", fpsValue.textContent);
+      qualityRange.value = String(settings.quality);
+      qualityValue.textContent = QUALITIES[settings.quality].label;
+      qualityRange.setAttribute("aria-valuetext", qualityValue.textContent);
+      videoBitrateEstimate = videoBitrate(kind, width, height, settings.fps, settings.quality);
+    }
+    const total = audioBitrate + videoBitrateEstimate;
+    estimateValue.textContent = "≈ " + formatPerMinute(total);
+    estimate.title =
+      (kind ? "Video up to " + videoBitrateEstimate / 1000 + " kbps + audio " : "Audio ") +
+      audioBitrate / 1000 +
+      " kbps" +
+      (kind === "screen" ? ", for a 16:9 screen" : "") +
+      ". Real files are often smaller: little motion needs fewer bits.";
+  };
+
+  /** Moves a slider and remembers the choice. @param {"size"|"fps"|"quality"} key @param {HTMLInputElement} range */
+  const onVideoSlider = (key, range) => {
+    if (mode === "audio") return;
+    const index = Number(range.value);
+    videoSettings[mode][key] = key === "quality" ? index : VIDEO_CHOICES[mode][key][index];
+    saveSetting("record-video-settings", JSON.stringify(videoSettings));
+    renderVideoSettings();
+    // Update the preview so it shows the recording at the new settings.
+    if (key === "quality" && stagePipeline)
+      stagePipeline.setBitrate(
+        videoBitrate(mode, stagePipeline.width, stagePipeline.height, stagePipeline.fps, videoSettings[mode].quality),
+      );
+    else if (key !== "quality") refreshStage();
+  };
+
+  /**
+   * Opens the chosen camera at the chosen native size. (The recording is resized from this by createVideoPipeline.)
+   * Falls back to the default camera if the remembered one is gone, and to Auto if the size is no longer offered.
+   */
+  const openCamera = async () => {
+    const deviceId = cameraSelect.value;
+    // Let Chrome finish releasing a camera this page just stopped, so it can switch to the chosen mode.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const key = cameraKey();
+    const idConstraint = deviceId ? { deviceId: { exact: deviceId } } : {};
+    cameraModes = loadCameraModes(key);
+    if (!cameraModes) {
+      renderFormats();
+      if (phase === "idle" && mode === "camera") stageHint.textContent = "Finding this camera's native formats…";
+      // Let Chrome finish releasing a camera we just stopped, or detection only finds the mode it was in.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const found = await detectCameraModes(deviceId);
+      // A camera another tab is using only offers the size it's using, so don't remember a list of one.
+      if (found.length > 1) saveSetting("record-camera-modes:" + key, JSON.stringify(found));
+      cameraModes = found;
+    }
+    renderFormats();
+    const [width, height] = formatSelect.value.split("x").map(Number);
+    const video =
+      width && height
+        ? { width: { exact: width }, height: { exact: height }, frameRate: MODES.camera.frameRate }
+        : MODES.camera.video;
+    let held;
+    // Chrome releases a stopped camera asynchronously. Until it has, the camera stays in its old mode and a
+    // different size is "overconstrained", so retry a few times before treating the size as unavailable.
+    for (const wait of [0, 200, 500, 1000]) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      try {
+        held = await navigator.mediaDevices.getUserMedia({ video: { ...video, ...idConstraint } });
+        break;
+      } catch (error) {
+        const constraint = error?.name === "OverconstrainedError" ? error.constraint : "";
+        if (deviceId && (constraint === "deviceId" || error?.name === "NotFoundError")) {
+          // The remembered camera is gone: use the default one.
+          cameraSelect.value = "";
+          saveSetting("record-camera", "");
+          return openCamera();
+        }
+        if (!constraint) throw error;
+      }
+    }
+    // The size isn't available: most likely another tab or app is using the camera in another mode (or a different
+    // camera is now the default). Take the camera in whatever native mode it's in, and say so in the format list.
+    if (!held)
+      held = await navigator.mediaDevices.getUserMedia({
+        video: { ...idConstraint, resizeMode: { ideal: "none" }, frameRate: MODES.camera.frameRate },
+      });
+    const [heldTrack] = held.getVideoTracks();
+    const actual = heldTrack.getSettings();
+    if (actual.width && actual.height && formatSelect.value !== actual.width + "x" + actual.height) {
+      const value = actual.width + "x" + actual.height;
+      let option = [...formatSelect.options].find((item) => item.value === value);
+      if (!option) {
+        option = new Option(`${actual.width}×${actual.height} · ${aspectLabel(actual.width, actual.height)}`, value);
+        formatSelect.prepend(option);
+      }
+      option.textContent += " · in use elsewhere";
+      option.title = "The camera is in this mode, probably because another tab or app is using it.";
+      formatSelect.value = value;
+    }
+    return held;
+  };
+
+  /** @type {Awaited<ReturnType<typeof createVideoPipeline>>} The video being previewed (and recorded, if recording). */
+  let stagePipeline = null;
+  let stageSource = null;
+  let stageToken = 0;
+
+  /** The recording's size and frame rate for a source track: camera scaled from its native size; screen as shared. */
+  const targetFor = (kind, source) => {
+    const fps = videoSettings[kind].fps;
+    const { width = 1280, height = 720 } = source.getSettings();
+    // Camera: a fraction of the size it opened at. Screen: no taller than the chosen height (getDisplayMedia is asked
+    // for that too, but its frames may still be full size). Both keep their shape.
+    const scale = kind === "camera" ? videoSettings.camera.size : Math.min(1, videoSettings.screen.size / height);
+    return { size: scaledSize([width, height], scale), fps };
+  };
+
+  /**
+   * Shows a camera or screen track on the stage as it will be recorded (see createVideoPipeline), rebuilding the
+   * pipeline when the source, size or frame rate changed. Passing null clears the stage.
+   * @param {MediaStreamTrack|null} source @param {"camera"|"screen"} kind
+   */
+  const setStage = async (source, kind) => {
+    const target = source ? targetFor(kind, source) : null;
+    const same =
+      stagePipeline &&
+      stageSource === source &&
+      stagePipeline.width === target?.size[0] &&
+      stagePipeline.height === target?.size[1] &&
+      stagePipeline.fps === target?.fps;
+    if (same || (!stagePipeline && !source && stageSource === null)) return;
+    const token = ++stageToken;
+    stagePipeline?.stop();
+    stagePipeline = null;
+    stageSource = source;
+    if (!source) return showVideo(null);
+    const [width, height] = target.size;
+    const bitrate = videoBitrate(kind, width, height, target.fps, videoSettings[kind].quality);
+    const pipeline = await createVideoPipeline(source, { width, height, fps: target.fps, bitrate }).catch((error) => {
+      console.warn("Showing the video without resizing", error);
+      return null;
+    });
+    if (token !== stageToken) return pipeline?.stop();
+    stagePipeline = pipeline;
+    showVideo(pipeline ? pipeline.previewStream : new MediaStream([source]));
+  };
+
+  /** The current mode's video source: the camera, or the shared screen. */
+  const currentVideoTrack = () =>
+    mode === "camera"
+      ? (cameraStream?.getVideoTracks()[0] ?? null)
+      : mode === "screen"
+        ? (screenStream?.getVideoTracks()[0] ?? null)
+        : null;
+
+  /**
+   * Points the stage at the current mode's source. Mid-take, the recording's size is fixed, so a new source (another
+   * camera, screen, or mode) is fed into the same pipeline instead, letterboxed if its shape differs.
+   */
+  const refreshStage = () => {
+    const track = currentVideoTrack();
+    if (phase === "idle" || !stagePipeline) return setStage(track, mode === "screen" ? "screen" : "camera");
+    if (track && stagePipeline.source !== track) stagePipeline.setSource(track);
+  };
+
+  /** Mixes shared tab/system audio into the take, but only while the screen is what's being shown. */
+  const connectScreenAudio = () => {
+    screenAudioSource?.disconnect();
+    screenAudioSource = null;
+    if (!recordMix || mode !== "screen" || !screenStream?.getAudioTracks().length) return;
+    screenAudioSource = audioContext.createMediaStreamSource(screenStream);
+    screenAudioSource.connect(recordMix);
+  };
+
+  const SURFACES = { monitor: "Screen", window: "Window", browser: "Tab" };
+
+  const renderShare = () => {
+    const surface = screenStream?.getVideoTracks()[0]?.getSettings().displaySurface;
+    shareLabel.textContent = screenStream ? (SURFACES[surface] ?? "Screen") + " · Change…" : "Choose what to share…";
+    shareStop.hidden = !screenStream || phase !== "idle";
+    renderStageHint();
+  };
+
+  /** Shows the screen picker and makes the choice the screen source, replacing any earlier share. */
+  const shareScreen = async () => {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      // Full resolution: the pipeline scales to the chosen size, so the size can change without sharing again.
+      video: { frameRate: { ideal: 15, max: 15 } },
+      audio: true,
+      systemAudio: "include",
+      selfBrowserSurface: "exclude",
+      // Lets Chrome offer "Share this tab instead" while sharing.
+      surfaceSwitching: "include",
+    });
+    const [track] = stream.getVideoTracks();
+    track.contentHint = MODES.screen.contentHint;
+    track.addEventListener("ended", () => onScreenEnded(stream));
+    const previous = screenStream;
+    screenStream = stream;
+    previous?.getTracks().forEach((item) => item.stop());
+    connectScreenAudio();
+    renderShare();
+    renderVideoSettings();
+    refreshStage();
+  };
+
+  const stopScreenShare = () => {
+    if (!screenStream) return;
+    screenStream.getTracks().forEach((track) => track.stop());
+    screenStream = null;
+    connectScreenAudio();
+    renderShare();
+    if (mode === "screen") refreshStage();
+  };
+
+  /** The browser's "Stop sharing" bar: ends a take that's showing the screen, as it always has. */
+  const onScreenEnded = (stream) => {
+    if (stream !== screenStream) return;
+    if (mode === "screen" && phase === "countdown") cancelCountdown?.();
+    else if (mode === "screen" && phase === "recording") stopRecording();
+    screenStream = null;
+    connectScreenAudio();
+    renderShare();
+    if (mode === "screen" && phase === "idle") refreshStage();
+  };
+
+  /** Shares, reporting anything but a cancelled picker. */
+  const shareScreenFromClick = () =>
+    shareScreen().catch((error) => {
+      if (!(error instanceof DOMException && ["NotAllowedError", "AbortError"].includes(error.name)))
+        showError("Could not share the screen", error);
+    });
+
+  const cameraPreview = createLivePreview({
+    open: openCamera,
+    onState: (state, stream, error) => {
+      cameraState = state;
+      cameraStream = stream;
+      if (state === "live") populateDevices().catch((error) => console.warn("Could not list devices", error));
+      // Mid-take, a camera that's restarting leaves the recording on its last frame until it's back.
+      if (mode === "camera" && (stream || phase === "idle")) refreshStage();
+      renderStageHint(error);
+    },
+  });
+
+  /** Connects the level meter to a mic stream (or disconnects it), creating the audio graph on first use. */
+  const attachMeter = (stream) => {
+    if (stream === meterStream) return;
+    micSource?.disconnect();
+    micSource = null;
+    meterStream = stream;
+    history = [];
+    if (!stream) return updateLevel();
+    if (!audioContext || audioContext.state === "closed") {
+      audioContext = new AudioContext();
+      // Chrome may keep page audio suspended until the first click or key press after a reload.
+      audioContext.addEventListener("statechange", updateMeterNote);
+      analyser = audioContext.createAnalyser();
+      // 4096 samples ≈85 ms at 48 kHz. Sampling every 50 ms overlaps windows,
+      // making short clipping peaks much less likely to fall between measurements.
+      analyser.fftSize = 4096;
+      samples = new Float32Array(analyser.fftSize);
+    }
+    // Chrome lets a capturing page start audio without a click, but resume() just in case.
+    audioContext.resume().catch(() => {});
+    updateMeterNote();
+    micSource = audioContext.createMediaStreamSource(stream);
+    micSource.connect(analyser);
+    // Mid-take, a newly chosen mic goes straight into the recording.
+    if (recordMix) micSource.connect(recordMix);
+    startAnimation();
+  };
+
+  const MIC_BADGES = {
+    off: ["Mic off", "The microphone turns off while this tab is hidden."],
+    starting: ["Mic…", "Turning on the microphone. Allow access if the browser asks."],
+    busy: ["Mic busy", "Another app is using the microphone. Retrying until it's free."],
+    blocked: ["Mic blocked", "Microphone access is blocked. Allow it from the site settings in the address bar."],
+    missing: ["No mic", "No microphone found."],
+    error: ["Mic error", "Could not start the microphone."],
+  };
+
+  /** Lists the mic modes this mic supports. @param {string[]} available */
+  const renderMicModes = (available) => {
+    micModeSelect.replaceChildren(
+      ...available.map((id) => Object.assign(new Option(MIC_MODES[id].label, id), { title: MIC_MODES[id].title })),
+    );
+    micModeSelect.value = micMode;
+    micModeSelect.title = MIC_MODES[micMode].title;
+  };
+
+  // The mic stays open while the tab is visible so the meter shows your level before you record.
+  const micPreview = createLivePreview({
+    open: () => getMicrophone(micSelect.value),
+    onState: (state, stream) => {
+      micState = state;
+      micStream = stream;
+      if (stream) {
+        const available = micModesFor(stream.getAudioTracks()[0]?.getCapabilities?.());
+        if (!available.includes(micMode)) {
+          // This mic can't do the remembered mode (e.g. stereo on a mono mic): use voice.
+          micMode = "voice";
+          setTimeout(() => micPreview.restart());
+        }
+        renderMicModes(available);
+      }
+      // A mic that's restarting mid-take leaves the recording silent until it's back.
+      if (stream || phase === "idle") attachMeter(stream);
+      updateLevel();
+    },
+  });
+
+  // Hold the camera and mic while this tab is visible, even if another window is in front, and always during a take.
+  // A hidden, idle tab releases them for other apps; showing it again reopens them, retrying until they're free.
+  const syncPreview = () => {
+    const active = document.visibilityState === "visible" || phase !== "idle";
+    micPreview.set(active);
+    cameraPreview.set(mode === "camera" && active);
+  };
+
+  /** Asks for confirmation in an in-page dialog. Resolves true only if the user picks the confirm button. */
+  const confirmAction = (message, okLabel) =>
+    new Promise((resolve) => {
+      confirmMessage.textContent = message;
+      confirmOk.textContent = okLabel;
+      confirmDialog.returnValue = "";
+      confirmDialog.addEventListener("close", () => resolve(confirmDialog.returnValue === "ok"), { once: true });
+      confirmDialog.showModal();
+    });
 
   const setMode = (value) => {
     mode = MODES[value] ? value : "audio";
     modeInputs.forEach((input) => (input.checked = input.value === mode));
     device.dataset.mode = mode;
-    lcdMode.textContent = mode;
     cameraSelectColumn.hidden = mode !== "camera";
-    stageHint.textContent =
-      mode === "screen" ? "Pick a screen, window, or tab when you press record" : "Camera preview appears when you record";
-    stagePlaceholder.querySelector("i").className = "bi bi-" + (mode === "screen" ? "display" : "camera-video");
+    formatSelectColumn.hidden = mode !== "camera";
+    videoSettingsRow.hidden = mode === "audio";
+    renderVideoSettings();
+    shareControls.hidden = mode !== "screen";
+    if (phase === "idle") document.title = idleTitle();
     window.history.replaceState(null, "", "#?mode=" + mode);
+    // Leaving screen mode while idle ends the share, so the browser's "sharing" bar doesn't linger.
+    if (mode !== "screen" && phase === "idle") stopScreenShare();
+    syncPreview();
+    connectScreenAudio();
+    refreshStage();
+    renderShare();
   };
 
   const updateFolderUi = async () => {
     if (!directoryHandle) {
-      folderName.textContent = "No folder selected";
-      folderStatus.textContent = "Choose a folder";
-      folderStatus.dataset.tone = "off";
-      folderButtonText.textContent = "Choose folder";
-      recordingStatus.textContent = "Choose a folder, then press record.";
+      folderName.textContent = "Choose folder";
+      folderButton.dataset.tone = "off";
+      folderButton.title = "Choose the folder recordings are saved in. If you don't, you'll be asked when you stop.";
       return;
     }
-    folderName.textContent = directoryHandle.name || "Selected folder";
-    folderButtonText.textContent = "Change";
-    const permission = await directoryHandle.queryPermission({ mode: "readwrite" });
-    folderStatus.textContent = permission === "granted" ? "Ready" : "Reconnect on record";
-    folderStatus.dataset.tone = permission === "granted" ? "ready" : "warn";
-    recordingStatus.textContent =
-      permission === "granted" ? "Ready to record." : "Press record to restore write access.";
+    const name = directoryHandle.name || "Selected folder";
+    folderName.textContent = name;
+    const granted = (await directoryHandle.queryPermission({ mode: "readwrite" })) === "granted";
+    folderButton.dataset.tone = granted ? "ready" : "warn";
+    folderButton.title = granted
+      ? "Recordings are saved in “" + name + "”. Click to change."
+      : "The browser will ask you to allow saving to “" + name + "” again when you stop a recording. Click to change.";
   };
 
   const chooseDirectory = async () => {
@@ -343,12 +1257,72 @@ async function init() {
     return handle;
   };
 
-  const ensureDirectory = async () => {
+  /**
+   * Returns a folder we may write to, asking for permission (or a folder) if needed.
+   * Both prompts need a recent click or key press, so this is called the moment the user stops a recording.
+   */
+  const writableDirectory = async () => {
     if (!directoryHandle) return chooseDirectory();
     let permission = await directoryHandle.queryPermission({ mode: "readwrite" });
-    if (permission === "prompt") permission = await directoryHandle.requestPermission({ mode: "readwrite" });
+    if (permission === "prompt") {
+      recordingStatus.textContent = "Allow saving to “" + directoryHandle.name + "” in the browser's prompt…";
+      permission = await directoryHandle.requestPermission({ mode: "readwrite" });
+    }
     if (permission !== "granted") return chooseDirectory();
     return directoryHandle;
+  };
+
+  /** Shows the unsaved take with ways to save it: pick a folder, or download it. @param {string} message */
+  const showPendingSave = (message) => {
+    if (!pendingSave) return;
+    if (fallbackUrl) URL.revokeObjectURL(fallbackUrl);
+    fallbackUrl = URL.createObjectURL(pendingSave.blob);
+    downloadFallback.href = fallbackUrl;
+    downloadFallback.download = pendingSave.filename;
+    saveFallbackText.textContent = message;
+    saveFallback.classList.remove("d-none");
+    if (phase === "idle") recordingStatus.textContent = "Not saved yet: " + pendingSave.filename;
+  };
+
+  /**
+   * Writes a finished take to the folder. If that can't happen (no folder, permission refused, prompt never shown),
+   * the take is kept in memory and the user can save it to a folder or download it.
+   * @param {Blob} blob @param {string} filename @param {Promise<FileSystemDirectoryHandle>} directory
+   */
+  const saveRecording = async (blob, filename, directory) => {
+    const take = (pendingSave = { blob, filename });
+    // If no browser prompt appears (or the user misses it), don't leave them stuck on "Saving…".
+    const slow = setTimeout(
+      () => showPendingSave("Still waiting to save. If no browser prompt appeared, save it here instead:"),
+      4000,
+    );
+    try {
+      const folder = await directory;
+      // A later "Save to folder…" may have saved this take already.
+      if (pendingSave !== take) return;
+      const file = await folder.getFileHandle(filename, { create: true });
+      const writable = await file.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      pendingSave = null;
+      saveFallback.classList.add("d-none");
+      await updateFolderUi();
+      if (phase === "idle") recordingStatus.textContent = "Saved " + filename + " · " + formatBytes(blob.size);
+      await renderRecordings(filename);
+    } catch (error) {
+      if (pendingSave !== take) return;
+      console.warn("Could not save recording", error);
+      // Cancelled picker, refused permission, or no recent click (e.g. stopped from the browser's "Stop sharing" bar).
+      const cancelled =
+        error instanceof DOMException && ["AbortError", "NotAllowedError", "SecurityError"].includes(error.name);
+      showPendingSave(
+        cancelled
+          ? "Not saved yet. Choose a folder to save it in, or download it."
+          : "Couldn't save to the folder (" + (error instanceof Error ? error.message : String(error)) + ").",
+      );
+    } finally {
+      clearTimeout(slow);
+    }
   };
 
   const resizeCanvas = () => {
@@ -382,6 +1356,8 @@ async function init() {
     };
 
     ctx.clearRect(0, 0, width, height);
+    // Full colour only while the take is recording; dimmed while idle or paused, when the meter is just a mic check.
+    ctx.globalAlpha = recorder?.state === "recording" ? 1 : 0.35;
     const start = Math.max(0, HISTORY_POINTS - history.length);
     history.forEach((db, index) => {
       const level = classifyLevel(db);
@@ -397,11 +1373,14 @@ async function init() {
 
   const updateLevel = () => {
     if (!history.length) {
+      const [label, hint] = (micState !== "live" && MIC_BADGES[micState]) || ["Ready", ""];
       peakLabel.textContent = "— dBFS";
-      levelBadge.textContent = "Ready";
-      levelBadge.dataset.level = "secondary";
+      levelBadge.textContent = label;
+      levelBadge.dataset.level = ["busy", "blocked", "missing", "error"].includes(micState) ? "warning" : "secondary";
+      levelBadge.title = hint || "Target −18 to −6 dBFS";
       return;
     }
+    levelBadge.title = "Target −18 to −6 dBFS";
     const recent = history.slice(-Math.round(1000 / SAMPLE_MS));
     const db = Math.max(...recent);
     const level = classifyLevel(db);
@@ -433,7 +1412,13 @@ async function init() {
   };
 
   const animate = (now) => {
-    if (recorder && recorder.state === "recording" && analyser && samples && now - lastSampleAt >= SAMPLE_MS) {
+    if (!meterStream && !recorder) {
+      animationFrame = 0;
+      drawWaveform();
+      return;
+    }
+    // Keep metering while idle or paused, so you can check your level before (re)starting.
+    if (meterStream && micSource && now - lastSampleAt >= SAMPLE_MS) {
       analyser.getFloatTimeDomainData(samples);
       history.push(peakDb(samples));
       if (history.length > HISTORY_POINTS) history.shift();
@@ -441,28 +1426,33 @@ async function init() {
       updateLevel();
       updateStatus(now);
     }
-    const time = formatDuration(elapsedMs(now));
-    timer.textContent = time;
-    // Show state in the tab title so a recording running in a background tab isn't forgotten.
-    const title = (recorder?.state === "paused" ? "❚❚ " : "● ") + time + " · Record";
-    if (document.title !== title) document.title = title;
+    if (recorder) {
+      const time = formatDuration(elapsedMs(now));
+      timer.textContent = time;
+      // Show state in the tab title so a recording running in a background tab isn't forgotten.
+      const title = (recorder.state === "paused" ? "❚❚ " : "● ") + time + " · Record";
+      if (document.title !== title) document.title = title;
+    }
     drawWaveform();
     animationFrame = requestAnimationFrame(animate);
   };
 
+  const startAnimation = () => {
+    if (!animationFrame) animationFrame = requestAnimationFrame(animate);
+  };
+
+  /** Ends the take's audio mix. The camera, mic, and screen stay on for the preview. */
   const cleanupMedia = async () => {
-    cancelAnimationFrame(animationFrame);
-    animationFrame = 0;
-    streams.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
-    streams = [];
-    preview.srcObject = null;
-    preview.classList.add("d-none");
-    stagePlaceholder.classList.remove("d-none");
     countdown.classList.add("d-none");
-    if (audioContext && audioContext.state !== "closed") await audioContext.close();
-    audioContext = null;
-    analyser = null;
-    samples = null;
+    screenAudioSource?.disconnect();
+    screenAudioSource = null;
+    try {
+      micSource?.disconnect(recordMix);
+    } catch {
+      // The mic changed mid-take and was already disconnected.
+    }
+    recordMix?.stream.getTracks().forEach((track) => track.stop());
+    recordMix = null;
   };
 
   const resetRecorderUi = (status = "Ready to record.") => {
@@ -473,22 +1463,61 @@ async function init() {
     stoppedAt = 0;
     recordedBytes = 0;
     timer.textContent = "00:00";
-    document.title = "Record";
-    pausedOverlay.classList.add("d-none");
+    document.title = idleTitle();
     recordingStatus.classList.remove("warn");
     updateLevel();
     drawWaveform();
     recordingStatus.textContent = status;
   };
 
+  /** Says plainly whether the meter is showing a take or just the mic, and if it's waiting for a click to start. */
+  const updateMeterNote = () => {
+    const state = device.dataset.state;
+    meterNote.textContent =
+      state === "idle" && meterStream && audioContext?.state === "suspended"
+        ? "Not recording · click to show level"
+        : ({
+            idle: "Not recording",
+            starting: "Starting…",
+            countdown: "Get ready",
+            paused: "Paused",
+            saving: "Saving…",
+          }[state] ?? "");
+  };
+
   /** Derives every control's enabled state, and the device's data-state (which drives the CSS), from `phase`. */
   const syncUi = () => {
-    device.dataset.state = phase === "recording" && recorder?.state === "paused" ? "paused" : phase;
-    recordButton.disabled = phase !== "idle";
-    pauseButton.disabled = phase !== "recording";
-    stopButton.disabled = phase !== "recording";
-    discardButton.disabled = phase !== "recording" && phase !== "countdown";
-    for (const control of [folderButton, micSelect, cameraSelect, ...modeInputs]) control.disabled = phase !== "idle";
+    const state = phase === "recording" && recorder?.state === "paused" ? "paused" : phase;
+    device.dataset.state = state;
+    // One key starts, stops, or (during the countdown) cancels, like most recorders.
+    const [label, key, title] =
+      phase === "recording"
+        ? ["Stop", "S", "Stop and save (S)"]
+        : phase === "countdown"
+          ? ["Cancel", "Esc", "Cancel before recording starts (Esc)"]
+          : ["Record", "R", "Start recording (R)"];
+    recordButtonText.textContent = label;
+    recordButtonKey.textContent = key;
+    recordButton.title = title;
+    recordButton.disabled = !["idle", "recording", "countdown"].includes(phase);
+    pauseButton.hidden = phase !== "recording";
+    // Says plainly whether the meter is showing a take or just the mic.
+    updateMeterNote();
+    // Size, frame rate, quality and mic mode set up the encoder, so they're fixed for a take. Sources aren't:
+    // the mic, camera, format, shared screen, and camera ↔ screen can change while recording or paused.
+    for (const control of [folderButton, micModeSelect, sizeRange, fpsRange, qualityRange])
+      control.disabled = phase !== "idle";
+    const changeable = phase === "idle" || phase === "recording";
+    for (const control of [micSelect, cameraSelect, formatSelect, shareButton]) control.disabled = !changeable;
+    const videoTake = takeKind !== "audio";
+    for (const input of modeInputs)
+      input.disabled = phase === "idle" ? false : phase !== "recording" || !videoTake || input.value === "audio";
+    syncPreview();
+    renderShare();
+    if (phase === "idle") {
+      if (micStream) attachMeter(micStream);
+      refreshStage();
+    }
   };
 
   const populateDevices = async () => {
@@ -506,82 +1535,76 @@ async function init() {
     }
   };
 
-  /** @param {string} deviceId */
+  /** Opens the mic in the chosen mode (see MIC_MODES). @param {string} deviceId */
   const getMicrophone = async (deviceId) => {
-    const voiceConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
+    const { processing, channels } = MIC_MODES[micMode];
+    const constraints = {
+      echoCancellation: processing,
+      noiseSuppression: processing,
+      // Off even for voice, so the level meter shows what's actually recorded.
       autoGainControl: false,
       ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
     };
     try {
       return await navigator.mediaDevices.getUserMedia({
-        audio: { ...voiceConstraints, channelCount: { exact: 1 } },
+        audio: { ...constraints, channelCount: { exact: channels } },
       });
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === "OverconstrainedError")) throw error;
-      return navigator.mediaDevices.getUserMedia({
-        audio: { ...voiceConstraints, channelCount: { ideal: 1 } },
-      });
+      if (error?.name !== "OverconstrainedError") throw error;
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: { ...constraints, channelCount: { ideal: channels } },
+        });
+      } catch (retryError) {
+        // The remembered mic is gone: fall back to the default one.
+        if (!deviceId || !isStaleDevice(retryError)) throw retryError;
+        micSelect.value = "";
+        saveSetting("record-mic", "");
+        return getMicrophone("");
+      }
     }
   };
 
+  /** Turns a source that isn't live into the error startRecording reports. @param {string} state @param {string} what */
+  const unavailable = (state, what) =>
+    new DOMException(
+      "The " + what + " isn't available.",
+      { blocked: "NotAllowedError", missing: "NotFoundError" }[state] ?? "NotReadableError",
+    );
+
   /**
-   * Opens the sources for the current mode and returns the single stream to record.
-   * Screen mode asks for the picker first, so cancelling it doesn't leave the mic open.
+   * Returns the stream to record: the video pipeline's output (whatever source feeds it) and the take's audio mix.
+   * These two tracks stay the same for the whole take, which is what lets sources change mid-way.
    */
   const captureStream = async () => {
-    const settings = MODES[mode];
-    /** @type {MediaStream|null} */
-    let video = null;
-    if (mode === "screen") {
-      video = await navigator.mediaDevices.getDisplayMedia({
-        video: settings.video,
-        audio: true,
-        systemAudio: "include",
-        selfBrowserSurface: "exclude",
-      });
-      streams.push(video);
+    if (mode === "screen" && !screenStream) {
+      recordingStatus.textContent = "Choose a screen, window, or tab in the browser's sharing dialog…";
+      await shareScreen();
     }
-    const mic = await getMicrophone(micSelect.value);
-    streams.push(mic);
     if (mode === "camera") {
-      const deviceId = cameraSelect.value;
-      video = await navigator.mediaDevices.getUserMedia({
-        video: { ...settings.video, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) },
-      });
-      streams.push(video);
+      // If the camera is (re)starting, e.g. after a format change, wait for it.
+      await cameraPreview.settled();
+      if (!cameraStream) throw unavailable(cameraState, "camera");
     }
-
-    audioContext = new AudioContext();
+    await micPreview.settled();
+    if (!micStream) throw unavailable(micState, "microphone");
+    attachMeter(micStream);
     await audioContext.resume();
-    const micSource = audioContext.createMediaStreamSource(mic);
-    analyser = audioContext.createAnalyser();
-    // 4096 samples ≈85 ms at 48 kHz. Sampling every 50 ms overlaps windows,
-    // making short clipping peaks much less likely to fall between measurements.
-    analyser.fftSize = 4096;
-    micSource.connect(analyser);
-    samples = new Float32Array(analyser.fftSize);
 
-    if (!video) return mic;
-    const [videoTrack] = video.getVideoTracks();
-    if (settings.contentHint) videoTrack.contentHint = settings.contentHint;
-    // Clicking the browser's "Stop sharing" bar should save the take, not silently freeze it.
-    videoTrack.addEventListener("ended", () => (phase === "countdown" ? cancelCountdown?.() : stopRecording()));
-    preview.srcObject = video;
-    preview.classList.remove("d-none");
-    stagePlaceholder.classList.add("d-none");
+    // Record exactly the chosen channel count (some mics only give stereo with processing off), and mix in
+    // tab/system audio if it was shared. The meter shows only the mic.
+    recordMix = audioContext.createMediaStreamDestination();
+    recordMix.channelCount = MIC_MODES[micMode].channels;
+    micSource.connect(recordMix);
+    connectScreenAudio();
+    const [audioTrack] = recordMix.stream.getAudioTracks();
+    if (mode === "audio") return new MediaStream([audioTrack]);
 
-    // The meter shows only the mic, but tab/system audio (if shared) is mixed into the recording.
-    let [audioTrack] = mic.getAudioTracks();
-    if (video.getAudioTracks().length) {
-      const mix = audioContext.createMediaStreamDestination();
-      mix.channelCount = 1;
-      micSource.connect(mix);
-      audioContext.createMediaStreamSource(video).connect(mix);
-      [audioTrack] = mix.stream.getAudioTracks();
-    }
-    return new MediaStream([videoTrack, audioTrack]);
+    const source = currentVideoTrack();
+    // Record the resized frames the preview shows (its pipeline is usually already running).
+    await setStage(source, mode);
+    if (stagePipeline) stagePipeline.output.contentHint = source.contentHint;
+    return new MediaStream([stagePipeline?.output ?? source, audioTrack]);
   };
 
   /** Resolves true after the countdown, or false if cancelled. @param {number} seconds */
@@ -615,9 +1638,19 @@ async function init() {
     phase = "starting";
     syncUi();
     saveFallback.classList.add("d-none");
-    recordingStatus.textContent = mode === "audio" ? "Preparing microphone…" : "Waiting for permission…";
+    takeKind = mode;
+    const waiting = micState !== "live" || (mode === "camera" && cameraState !== "live");
+    recordingStatus.textContent = waiting
+      ? "Starting… Allow " + (mode === "camera" ? "camera and microphone" : "microphone") + " access if asked."
+      : "Starting…";
+    // Load this now so that stopping (when the folder prompt needs the user's fresh click) is quick.
+    durationFixer ??= import("https://cdn.jsdelivr.net/npm/@fix-webm-duration/fix@1.0.1/+esm").catch((error) => {
+      durationFixer = null;
+      throw error;
+    });
     try {
-      recordingDirectory = await ensureDirectory();
+      // The folder isn't needed until the take is saved. Asking for it here used the click that the screen picker
+      // needs, and a folder prompt that never appeared left recording stuck.
       const stream = await captureStream();
       populateDevices().catch((error) => console.warn("Could not list devices", error));
 
@@ -634,26 +1667,32 @@ async function init() {
       }
 
       chunks = [];
-      history = [];
       recordedBytes = 0;
       startedAt = performance.now();
       startedDate = new Date();
       pausedAt = 0;
       totalPaused = 0;
       stoppedAt = 0;
-      lastSampleAt = 0;
       timer.textContent = "00:00";
-      pausedOverlay.classList.add("d-none");
       pauseButtonText.textContent = "Pause";
       pauseIcon.className = "bi bi-pause-fill";
 
-      const video = mode !== "audio";
+      const video = takeKind !== "audio";
+      const audioBitrate = MIC_MODES[micMode].bitrate;
+      // The size and frame rate the pipeline delivers, and the bitrate its preview encodes at.
+      const size = stagePipeline
+        ? { width: stagePipeline.width, height: stagePipeline.height }
+        : (stream.getVideoTracks()[0]?.getSettings() ?? {});
+      const fps = video ? (stagePipeline?.fps ?? videoSettings[mode].fps) : 0;
+      const bitrate = video
+        ? videoBitrate(mode, size.width || 426, size.height || 240, fps, videoSettings[mode].quality)
+        : 0;
       mimeType = pickMimeType((type) => MediaRecorder.isTypeSupported(type), video);
       recorder = new MediaRecorder(stream, {
         mimeType,
-        audioBitsPerSecond: AUDIO_BITS_PER_SECOND,
+        audioBitsPerSecond: audioBitrate,
         audioBitrateMode: "variable",
-        ...(video ? { videoBitsPerSecond: MODES[mode].videoBitsPerSecond } : {}),
+        ...(video ? { videoBitsPerSecond: bitrate } : {}),
       });
       recorder.addEventListener("dataavailable", (event) => {
         if (!event.data.size) return;
@@ -665,19 +1704,26 @@ async function init() {
 
       phase = "recording";
       syncUi();
-      const kbps = (AUDIO_BITS_PER_SECOND + (video ? MODES[mode].videoBitsPerSecond : 0)) / 1000;
-      statusLabel = "Recording · " + codecLabel(mimeType) + " · ≤" + kbps + " kbps";
+      const kbps = (audioBitrate + bitrate) / 1000;
+      const dimensions = video && size.width ? ` · ${size.width}×${size.height} · ${fps} fps` : "";
+      statusLabel = "Recording · " + codecLabel(mimeType) + dimensions + " · ≤" + kbps + " kbps";
       updateStatus();
       updateLevel();
-      drawWaveform();
-      animationFrame = requestAnimationFrame(animate);
+      startAnimation();
     } catch (error) {
       await cleanupMedia();
       phase = "idle";
       recorder = null;
       syncUi();
-      if (error instanceof DOMException && ["AbortError", "NotAllowedError"].includes(error.name)) {
-        resetRecorderUi(error.name === "NotAllowedError" ? "Permission denied." : "Recording cancelled.");
+      // Chrome reports a cancelled screen picker as NotAllowedError.
+      if (error instanceof DOMException && error.name === "AbortError") resetRecorderUi("Cancelled.");
+      else if (error instanceof DOMException && error.name === "NotAllowedError")
+        resetRecorderUi(
+          mode === "screen" ? "Screen sharing cancelled." : "Permission denied. Allow it in site settings.",
+        );
+      else if (mediaErrorKind(error) === "busy") {
+        resetRecorderUi("The " + (mode === "camera" ? "camera or " : "") + "microphone is in use by another app.");
+        recordingStatus.classList.add("warn");
       } else {
         recordingStatus.textContent = "Could not start recording.";
         await showError("Could not start recording", error);
@@ -692,16 +1738,12 @@ async function init() {
       pausedAt = performance.now();
       pauseButtonText.textContent = "Resume";
       pauseIcon.className = "bi bi-play-fill";
-      pausedOverlay.classList.remove("d-none");
-      levelBadge.textContent = "Paused";
-      levelBadge.dataset.level = "secondary";
     } else if (recorder.state === "paused") {
       recorder.resume();
       totalPaused += performance.now() - pausedAt;
       pausedAt = 0;
       pauseButtonText.textContent = "Pause";
       pauseIcon.className = "bi bi-pause-fill";
-      pausedOverlay.classList.add("d-none");
     }
     syncUi();
     updateStatus();
@@ -711,21 +1753,30 @@ async function init() {
   const stopRecorder = () => {
     const stopped = new Promise((resolve, reject) => {
       recorder.addEventListener("stop", resolve, { once: true });
-      recorder.addEventListener("error", (event) => reject(event.error), { once: true });
+      recorder.addEventListener("error", (event) => reject(event.error), {
+        once: true,
+      });
     });
     recorder.stop();
     return stopped;
   };
 
-  const writeRecording = async (blob, filename) => {
-    const file = await recordingDirectory.getFileHandle(filename, { create: true });
-    const writable = await file.createWritable();
-    await writable.write(blob);
-    await writable.close();
+  /** Adds duration metadata so players can seek. Never blocks a save if the helper is unavailable. */
+  const withDuration = async (blob, duration) => {
+    try {
+      const { fixWebmDuration } = await (durationFixer ?? Promise.reject(new Error("not loaded")));
+      return await fixWebmDuration(blob, duration, { logger: false });
+    } catch (error) {
+      console.warn("Could not add WebM duration metadata", error);
+      return blob;
+    }
   };
 
   const stopRecording = async () => {
     if (phase !== "recording" || !recorder || recorder.state === "inactive") return;
+    // Ask for the folder first, while this click or key press still lets the browser show a prompt.
+    const directory = writableDirectory();
+    directory.catch(() => {});
     phase = "saving";
     syncUi();
     recordingStatus.textContent = "Saving…";
@@ -734,77 +1785,37 @@ async function init() {
       totalPaused += stoppedAt - pausedAt;
       pausedAt = 0;
     }
-    const filename = formatFilename(startedDate, { kind: mode, title: titleInput.value });
-
+    const filename = formatFilename(startedDate, { kind: takeKind, title: titleInput.value });
+    titleInput.value = "";
+    let blob;
     try {
       await stopRecorder();
-      const duration = elapsedMs(stoppedAt);
-      const rawBlob = new Blob(chunks, { type: mimeType });
-      let blob = rawBlob;
-      try {
-        const { fixWebmDuration } = await import(
-          "https://cdn.jsdelivr.net/npm/@fix-webm-duration/fix@1.0.1/+esm"
-        );
-        blob = await fixWebmDuration(rawBlob, duration, { logger: false });
-      } catch (error) {
-        // Duration metadata improves seeking in Chromium, but never block a save if the helper is unavailable.
-        console.warn("Could not add WebM duration metadata", error);
-      }
-      await cleanupMedia();
-      await writeRecording(blob, filename);
-      titleInput.value = "";
-      await updateFolderUi();
-      resetRecorderUi("Saved " + filename + " · " + formatBytes(blob.size));
-      await renderRecordings(filename);
+      blob = await withDuration(new Blob(chunks, { type: mimeType }), elapsedMs(stoppedAt));
     } catch (error) {
-      await cleanupMedia();
-      const blob = new Blob(chunks, { type: mimeType });
-      if (fallbackUrl) URL.revokeObjectURL(fallbackUrl);
-      fallbackUrl = URL.createObjectURL(blob);
-      downloadFallback.href = fallbackUrl;
-      downloadFallback.download = filename;
-      saveFallback.classList.remove("d-none");
-      recordingStatus.textContent = "Save failed.";
-      await showError("Could not save recording", error);
-    } finally {
-      recorder = null;
-      recordingDirectory = null;
-      chunks = [];
-      phase = "idle";
-      syncUi();
-      pausedOverlay.classList.add("d-none");
+      // Keep whatever was recorded rather than losing the take.
+      console.warn("Recorder stopped with an error", error);
+      blob = new Blob(chunks, { type: mimeType });
     }
-  };
-
-  const discardRecording = async () => {
-    if (phase === "countdown") return cancelCountdown?.();
-    if (phase !== "recording" || !recorder) return;
-    // Guard long takes against an accidental Esc; short false starts are discarded instantly.
-    if (elapsedMs() > 30_000 && !window.confirm("Discard this " + formatDuration(elapsedMs()) + " recording?")) return;
-    phase = "saving";
-    syncUi();
-    await stopRecorder().catch(() => {});
     await cleanupMedia();
     recorder = null;
-    recordingDirectory = null;
     chunks = [];
     phase = "idle";
     syncUi();
-    resetRecorderUi("Discarded.");
+    resetRecorderUi("Saving " + filename + "…");
+    await saveRecording(blob, filename, directory);
   };
 
-  /** @param {HTMLButtonElement} button @param {string} iconName */
+  /** Swaps the button's icon for a second. @param {HTMLButtonElement} button @param {string} iconName */
   const flashButton = (button, iconName) => {
-    const original = button.innerHTML;
-    button.replaceChildren();
-    button.insertAdjacentHTML("beforeend", `<i class="bi bi-${iconName}"></i>`);
-    setTimeout(() => {
-      button.replaceChildren();
-      button.insertAdjacentHTML("beforeend", original);
-    }, 1000);
+    const icon = button.querySelector("i");
+    // Remember the resting icon once, so a double-click can't make the flash icon stick.
+    icon.dataset.icon ??= icon.className;
+    icon.className = "bi bi-" + iconName;
+    clearTimeout(Number(icon.dataset.timer));
+    icon.dataset.timer = String(setTimeout(() => (icon.className = icon.dataset.icon), 1000));
   };
 
-  /** @param {string} title @param {string} iconName @param {string} color */
+  /** @param {string} title @param {string} iconName @param {string} className */
   const actionButton = (title, iconName, className = "") => {
     const button = document.createElement("button");
     button.type = "button";
@@ -836,9 +1847,11 @@ async function init() {
     nameLabel.textContent = name;
     const meta = document.createElement("div");
     meta.className = "take-meta";
-    const time = new Date(file.lastModified).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const time = new Date(file.lastModified).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
     meta.textContent = time + " · " + formatBytes(file.size);
-    info.append(nameLabel, meta);
 
     const media = document.createElement(kind === "audio" ? "audio" : "video");
     media.controls = true;
@@ -898,7 +1911,7 @@ async function init() {
 
     const deleteButton = actionButton("Delete " + name, "trash3", "danger");
     deleteButton.addEventListener("click", async () => {
-      if (!window.confirm("Delete " + name + " from your computer? This cannot be undone.")) return;
+      if (!(await confirmAction("Delete " + name + " from your computer? This can't be undone.", "Delete"))) return;
       deleteButton.disabled = true;
       try {
         await directoryHandle.removeEntry(name);
@@ -913,7 +1926,11 @@ async function init() {
     });
     actions.append(deleteButton);
 
-    head.append(info, actions);
+    const foot = document.createElement("div");
+    foot.className = "take-foot";
+    foot.append(meta, actions);
+    info.append(nameLabel, foot);
+    head.append(info);
     // Video gets a thumbnail-sized player on top; audio a slim player under the name.
     if (kind === "audio") row.append(head, media);
     else row.append(media, head);
@@ -926,6 +1943,7 @@ async function init() {
     listUrls = [];
     reconnectButton.classList.add("d-none");
     showAllButton.classList.add("d-none");
+    refreshButton.classList.add("d-none");
     recordingsSummary.textContent = "";
     if (!directoryHandle) {
       recordingsList.replaceChildren();
@@ -940,6 +1958,7 @@ async function init() {
       reconnectButton.classList.remove("d-none");
       return;
     }
+    refreshButton.classList.remove("d-none");
     recordingsEmpty.textContent = "Loading…";
     const entries = [];
     for await (const handle of directoryHandle.values()) {
@@ -990,13 +2009,61 @@ async function init() {
       folderButton.disabled = false;
     }
   });
-  modeInputs.forEach((input) => input.addEventListener("change", () => setMode(input.value)));
-  micSelect.addEventListener("change", () => saveSetting("record-mic", micSelect.value));
-  cameraSelect.addEventListener("change", () => saveSetting("record-camera", cameraSelect.value));
-  recordButton.addEventListener("click", startRecording);
+  modeInputs.forEach((input) =>
+    input.addEventListener("change", async () => {
+      const previous = mode;
+      // Switching to the screen mid-take needs something shared: ask now (this click lets the picker open).
+      if (input.value === "screen" && phase === "recording" && !screenStream) {
+        try {
+          await shareScreen();
+        } catch {
+          return setMode(previous);
+        }
+      }
+      setMode(input.value);
+    }),
+  );
+  shareStart.addEventListener("click", shareScreenFromClick);
+  shareButton.addEventListener("click", shareScreenFromClick);
+  shareStop.addEventListener("click", stopScreenShare);
+  micSelect.addEventListener("change", () => {
+    saveSetting("record-mic", micSelect.value);
+    micPreview.restart();
+  });
+  cameraSelect.addEventListener("change", () => {
+    saveSetting("record-camera", cameraSelect.value);
+    cameraPreview.restart();
+  });
+  sizeRange.addEventListener("input", () => onVideoSlider("size", sizeRange));
+  fpsRange.addEventListener("input", () => onVideoSlider("fps", fpsRange));
+  qualityRange.addEventListener("input", () => onVideoSlider("quality", qualityRange));
+  formatSelect.addEventListener("change", () => {
+    if (formatSelect.value === "redetect") saveSetting("record-camera-modes:" + cameraKey(), "");
+    else saveSetting("record-camera-format:" + cameraKey(), formatSelect.value);
+    cameraPreview.restart();
+  });
+  micModeSelect.addEventListener("change", () => {
+    micMode = micModeSelect.value;
+    saveSetting("record-mic-mode", micMode);
+    micModeSelect.title = MIC_MODES[micMode].title;
+    renderVideoSettings();
+    micPreview.restart();
+  });
+  cameraRetry.addEventListener("click", () => cameraPreview.restart());
+  document.addEventListener("visibilitychange", syncPreview);
+  // If the browser kept the meter's audio suspended until a user gesture, the first click or key starts it.
+  for (const type of ["pointerdown", "keydown"])
+    document.addEventListener(type, () => audioContext?.state === "suspended" && audioContext.resume(), true);
+  recordButton.addEventListener("click", () => {
+    if (phase === "idle") startRecording();
+    else if (phase === "recording") stopRecording();
+    else if (phase === "countdown") cancelCountdown?.();
+  });
   pauseButton.addEventListener("click", togglePause);
-  stopButton.addEventListener("click", stopRecording);
-  discardButton.addEventListener("click", discardRecording);
+  // A click here can open the folder picker (the browser needs a click for that).
+  saveRetry.addEventListener("click", () => {
+    if (pendingSave) saveRecording(pendingSave.blob, pendingSave.filename, chooseDirectory());
+  });
   refreshButton.addEventListener("click", () => renderRecordings().catch(reportListError));
   showAllButton.addEventListener("click", () => {
     showAll = true;
@@ -1017,7 +2084,10 @@ async function init() {
   document.addEventListener("keydown", (event) => {
     const target = /** @type {HTMLElement} */ (event.target);
     if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (target.closest("input, textarea, select, [contenteditable]")) return;
+    // Leave keys to the dialog (Esc closes it) and to text fields.
+    // Leave keys to text fields, but not to the mode buttons or sliders (clicking those focuses a hidden input).
+    const typing = target.closest('input:not([type="radio"]):not([type="range"]), textarea, select, [contenteditable]');
+    if (confirmDialog.open || typing) return;
     const key = event.key.toLowerCase();
     if (key === "r" && phase === "idle") startRecording();
     // Let a focused button handle its own Space press so it doesn't toggle twice.
@@ -1025,18 +2095,28 @@ async function init() {
       event.preventDefault();
       togglePause();
     } else if (key === "s" && phase === "recording") stopRecording();
-    else if (key === "escape") discardRecording();
+    else if (key === "escape" && phase === "countdown") {
+      event.preventDefault();
+      cancelCountdown?.();
+    }
   });
 
   window.addEventListener("beforeunload", (event) => {
-    if (phase !== "idle") {
+    if (phase !== "idle" || pendingSave) {
       event.preventDefault();
       event.returnValue = "";
     }
   });
-  navigator.mediaDevices.addEventListener?.("devicechange", () => populateDevices().catch(console.warn));
+  navigator.mediaDevices.addEventListener?.("devicechange", () => {
+    populateDevices().catch(console.warn);
+    // A camera that just appeared may be the one we were waiting for.
+    if (cameraState !== "live") cameraPreview.restart();
+    if (micState !== "live") micPreview.restart();
+  });
 
+  renderMicModes([micMode]);
   setMode(new URLSearchParams(location.hash.replace(/^#\??/, "")).get("mode") ?? "audio");
+  syncUi();
   new ResizeObserver(drawWaveform).observe(canvas);
   drawWaveform();
   populateDevices().catch((error) => console.warn("Could not list devices", error));

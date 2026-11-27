@@ -25,29 +25,13 @@
     </div>
   </nav>
 
+
   <main class="container-fluid px-3 py-3 py-md-4">
     <div class="studio">
       <section id="device" class="device" data-mode="audio" data-state="idle" aria-label="Recorder">
-        <header class="device-top">
-          <div class="plate">
-            <span class="plate-model">REC·3</span>
-            <span class="plate-sub">audio / camera / screen</span>
-          </div>
-          <div class="dest">
-            <span class="legend">Save to</span>
-            <span id="folder-status" class="lamp" data-tone="off">Choose a folder</span>
-            <strong id="folder-name" class="dest-name">No folder selected</strong>
-            <button id="folder-button" type="button" class="chip-button" title="Choose the folder recordings are saved in">
-              <i class="bi bi-folder2-open"></i>
-              <span>Choose folder</span>
-            </button>
-          </div>
-        </header>
-
         <div class="lcd">
-          <div class="lcd-row">
+          <div class="lcd-row lcd-top">
             <span class="rec-flag"><span class="rec-dot" aria-hidden="true"></span></span>
-            <span id="lcd-mode" class="lcd-mode">audio</span>
             <span class="lcd-gap"></span>
             <span id="peak-db" class="lcd-db">— dBFS</span>
             <span id="level-badge" class="level-badge" data-level="secondary" title="Target −18 to −6 dBFS">Ready</span>
@@ -57,18 +41,21 @@
             <video id="preview" muted playsinline autoplay class="d-none"></video>
             <div id="stage-placeholder" class="stage-placeholder">
               <i class="bi bi-camera-video"></i>
-              <span id="stage-hint">Camera preview appears when you record</span>
+              <span id="stage-hint"></span>
+              <button id="camera-retry" type="button" class="chip-button d-none"><i class="bi bi-arrow-clockwise"></i> Try again</button>
+              <button id="share-start" type="button" class="chip-button d-none"><i class="bi bi-display"></i> Choose what to share</button>
             </div>
-            <canvas id="waveform" role="img" aria-label="Rolling five-second microphone level history"></canvas>
-            <div class="scale" aria-hidden="true"><span>−5s</span><span>now</span></div>
             <div id="countdown" class="countdown d-none"></div>
-            <div id="paused-overlay" class="paused-overlay d-none">Paused</div>
           </div>
 
-          <div class="lcd-row lcd-foot">
-            <div id="timer" class="lcd-timer">00:00</div>
-            <div id="recording-status" class="lcd-status" role="status" aria-live="polite">Choose a folder, then press record.</div>
+          <div class="meter">
+            <canvas id="waveform" role="img" aria-label="Rolling five-second microphone level history"></canvas>
+            <div class="scale" aria-hidden="true"><span>−5s</span><span>now</span></div>
+            <div id="meter-note" class="meter-note"></div>
           </div>
+
+          <div id="timer" class="lcd-timer">00:00</div>
+          <div id="recording-status" class="lcd-status" role="status" aria-live="polite">Ready to record.</div>
         </div>
 
         <div class="deck">
@@ -81,36 +68,79 @@
             <label class="mode-key" for="mode-screen" title="Record a screen, window, or tab with your microphone"><i class="bi bi-display"></i><span>Screen</span></label>
           </div>
 
+          <div id="estimate" class="estimate">
+            <span class="legend">File size</span>
+            <strong id="estimate-value">≈ 0.1 MB/min</strong>
+          </div>
+
           <div class="transport">
-            <button id="discard-button" type="button" class="key" title="Throw away this take (Esc)" disabled>
-              <span class="cap"><i class="bi bi-x-lg"></i></span>
-              <span class="legend">Discard <kbd>Esc</kbd></span>
-            </button>
-            <button id="pause-button" type="button" class="key key-pause" title="Pause or resume (Space)" disabled>
+            <button id="pause-button" type="button" class="key key-pause" title="Pause or resume (Space)" hidden>
               <span class="cap"><i class="bi bi-pause-fill"></i></span>
               <span class="legend"><span>Pause</span> <kbd>Space</kbd></span>
             </button>
-            <button id="stop-button" type="button" class="key" title="Stop and save (S)" disabled>
-              <span class="cap"><i class="bi bi-stop-fill"></i></span>
-              <span class="legend">Save <kbd>S</kbd></span>
-            </button>
-            <button id="record-button" type="button" class="key key-rec" aria-label="Rec: start recording (R)" title="Start recording (R)">
-              <span class="cap"></span>
-              <span class="legend">Rec <kbd>R</kbd></span>
+            <button id="record-button" type="button" class="key key-rec" title="Start recording (R)">
+              <span class="cap"><span class="rec-glyph" aria-hidden="true"></span></span>
+              <span class="legend"><span>Record</span> <kbd>R</kbd></span>
             </button>
           </div>
         </div>
 
-        <div class="label-strip">
+        <div id="save-fallback" class="save-fallback d-none" role="alert">
+          <i class="bi bi-exclamation-triangle"></i>
+          <span id="save-fallback-text">The recording isn't saved yet.</span>
+          <button id="save-retry" type="button" class="chip-button"><i class="bi bi-folder2"></i> Save to folder…</button>
+          <a id="download-fallback" class="chip-button" download><i class="bi bi-download"></i> Download</a>
+        </div>
+
+        <div id="video-settings" class="video-settings" hidden>
+          <div id="share-controls" class="share-controls" hidden>
+            <button id="share-button" type="button" class="chip-button" title="Pick a screen, window, or tab. You can change it while recording.">
+              <i class="bi bi-display"></i>
+              <span id="share-label">Choose what to share…</span>
+            </button>
+            <button id="share-stop" type="button" class="chip-button" title="Stop sharing" aria-label="Stop sharing" hidden><i class="bi bi-x-lg"></i></button>
+          </div>
+          <label id="format-select-column" class="device-select">
+            <i class="bi bi-aspect-ratio" title="Video format: the camera's native sizes"></i>
+            <span class="visually-hidden">Video format</span>
+            <select id="format-select">
+              <option value="">Detecting formats…</option>
+            </select>
+          </label>
+          <label class="slider">
+            <span class="legend">Size</span>
+            <input id="size-range" type="range" min="0" max="4" step="1" />
+            <output id="size-value" for="size-range"></output>
+          </label>
+          <label class="slider">
+            <span class="legend">Frame rate</span>
+            <input id="fps-range" type="range" min="0" max="3" step="1" />
+            <output id="fps-value" for="fps-range"></output>
+          </label>
+          <label class="slider">
+            <span class="legend">Quality</span>
+            <input id="quality-range" type="range" min="0" max="2" step="1" />
+            <output id="quality-value" for="quality-range"></output>
+          </label>
+        </div>
+
+        <div class="fields">
           <label class="tape-label">
             <span class="legend">Title</span>
-            <input id="title-input" type="text" placeholder="Name this take (optional) — e.g. standup, blog idea" autocomplete="off" spellcheck="true" enterkeyhint="done" maxlength="80" />
+            <input id="title-input" type="text" placeholder="optional, e.g. standup" autocomplete="off" spellcheck="true" enterkeyhint="done" maxlength="80" />
           </label>
           <label class="device-select">
             <i class="bi bi-mic" title="Microphone"></i>
             <span class="visually-hidden">Microphone</span>
             <select id="mic-select">
               <option value="">Default microphone</option>
+            </select>
+          </label>
+          <label class="device-select">
+            <i class="bi bi-soundwave" title="Microphone mode"></i>
+            <span class="visually-hidden">Microphone mode</span>
+            <select id="mic-mode-select">
+              <option value="voice">Voice · mono</option>
             </select>
           </label>
           <label id="camera-select-column" class="device-select" hidden>
@@ -120,6 +150,13 @@
               <option value="">Default camera</option>
             </select>
           </label>
+          <div class="dest">
+            <span class="legend">Save to</span>
+            <button id="folder-button" type="button" class="chip-button folder-chip" data-tone="off">
+              <i class="bi bi-folder2"></i>
+              <span id="folder-name">Choose folder</span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -127,15 +164,10 @@
         <header class="library-head">
           <h2 id="recordings-heading">Library</h2>
           <span id="recordings-summary" class="library-summary"></span>
-          <button id="refresh-button" type="button" class="chip-button" title="Reload the list from the folder" aria-label="Refresh recordings">
+          <button id="refresh-button" type="button" class="chip-button d-none" title="Reload the list from the folder" aria-label="Refresh recordings">
             <i class="bi bi-arrow-clockwise"></i>
           </button>
         </header>
-
-        <div id="save-fallback" class="alert alert-warning d-none">
-          The recording could not be written to the selected folder.
-          <a id="download-fallback" class="alert-link" download>Download this recording instead</a>.
-        </div>
 
         <div id="recordings-list" class="takes"></div>
         <div id="recordings-empty" class="empty">No recordings yet.</div>
@@ -147,6 +179,16 @@
       </section>
     </div>
   </main>
+
+  <dialog id="confirm-dialog" class="confirm" closedby="any" aria-labelledby="confirm-message">
+    <form method="dialog">
+      <p id="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="submit" value="cancel" class="chip-button" autofocus>Cancel</button>
+        <button type="submit" value="ok" id="confirm-ok" class="chip-button confirm-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/js/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap-dark-theme@1" type="module"></script>
