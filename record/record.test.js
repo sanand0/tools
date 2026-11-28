@@ -246,6 +246,37 @@ describe("camera preview", () => {
     expect(states).not.toContain("live");
   });
 
+  it("offers recovery when a permission request stalls and ignores its late stream after a retry", async () => {
+    let resolveFirst;
+    const late = fakeStream();
+    const open = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce(fakeStream());
+    const { preview, states } = setup(open);
+    preview.set(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(states).toEqual(["starting", "waiting"]);
+    // UI updates must not trigger a second permission request by themselves.
+    preview.set(true);
+    expect(open).toHaveBeenCalledTimes(1);
+    preview.restart();
+    await preview.settled();
+    resolveFirst(late);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(late.track.stop).toHaveBeenCalledOnce();
+    expect(states).toEqual(["starting", "waiting", "starting", "live"]);
+  });
+
+  it("continues automatically if the user answers a slow permission request", async () => {
+    let resolve;
+    const { preview, states } = setup(() => new Promise((done) => (resolve = done)));
+    preview.set(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    resolve(fakeStream());
+    await preview.settled();
+    expect(states).toEqual(["starting", "waiting", "live"]);
+  });
+
   it("reopens the camera if its stream dies", async () => {
     const first = fakeStream();
     const open = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(fakeStream());

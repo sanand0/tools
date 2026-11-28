@@ -1,5 +1,24 @@
 # Prompts
 
+## Use latest Chrome features, 28 Nov 2026
+
+<!--
+cd ~/code/tools/
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+<!-- Source: https://chatgpt.com/c/6b0a3586-e794-83ec-a9f0-02d55ffbc947 -->
+
+Read and implement the prompt at `~/Documents/chatgpt/Assess Chrome Recording Enhancements.md`
+in the writing block that begins "Improve `~/code/tools/record/` using modern Chrome/Edge capabilities...".
+Test as required.
+
+---
+
+Delete / clean up code / files not required any more.
+Commit and push.
+
+<!-- codex resume 01a21ffb-ce7f-7c32-ae6d-8e689a837b86 -->
+
 ## Improve, fix, 21 Nov 2026
 
 <!--

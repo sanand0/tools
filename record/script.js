@@ -296,10 +296,10 @@ export function createLivePreview({ open, onState, retryMs = 2000 }) {
   /** @type {MediaStream|null} */
   let stream = null;
   let wanted = false;
-  let pending = false;
   // Bumped whenever the desired state changes, so a slow getUserMedia from an older request is discarded.
   let generation = 0;
   let retryTimer = 0;
+  let promptTimer = 0;
 
   /** @param {MediaStream|null} s */
   const stopTracks = (s) => s?.getTracks().forEach((track) => track.stop());
@@ -310,8 +310,8 @@ export function createLivePreview({ open, onState, retryMs = 2000 }) {
   const acquireNow = async () => {
     const gen = ++generation;
     clearTimeout(retryTimer);
-    pending = true;
     onState("starting", null);
+    promptTimer = setTimeout(() => onState("waiting", null), 5000);
     try {
       const opened = await open();
       if (gen !== generation || !wanted) return stopTracks(opened);
@@ -329,14 +329,14 @@ export function createLivePreview({ open, onState, retryMs = 2000 }) {
       onState(kind, null, error);
       if (kind === "busy") retryTimer = setTimeout(acquire, retryMs);
     } finally {
-      if (gen === generation) pending = false;
+      if (gen === generation) clearTimeout(promptTimer);
     }
   };
 
   const release = () => {
     generation++;
-    pending = false;
     clearTimeout(retryTimer);
+    clearTimeout(promptTimer);
     stopTracks(stream);
     stream = null;
   };
@@ -344,7 +344,7 @@ export function createLivePreview({ open, onState, retryMs = 2000 }) {
   return {
     /** Turns the preview on or off. Idempotent. @param {boolean} on */
     set(on) {
-      if (on === wanted && (!on || stream || pending)) return;
+      if (on === wanted) return;
       wanted = on;
       if (on) acquire();
       else {
@@ -629,6 +629,12 @@ async function init() {
   const pauseButton = $("#pause-button");
   const pauseButtonText = pauseButton.querySelector(".legend span");
   const pauseIcon = pauseButton.querySelector("i");
+  const floatButton = $("#float-button");
+  const audioInputs = $("#audio-inputs");
+  const micLevel = $("#mic-level");
+  const shareLevel = $("#share-level");
+  const micLevelLabel = $("#mic-level-label");
+  const shareLevelLabel = $("#share-level-label");
   const meterNote = $("#meter-note");
   const timer = $("#timer");
   const recordingStatus = $("#recording-status");
@@ -681,8 +687,18 @@ async function init() {
   let screenStream = null;
   /** @type {MediaStreamAudioDestinationNode|null} The take's audio: the mic (and shared tab audio), whichever is live. */
   let recordMix = null;
+  let micGain = null;
+  let shareGain = null;
   /** @type {MediaStreamAudioSourceNode|null} */
   let screenAudioSource = null;
+  let sharedTrack = null;
+  let shareTrackEvents = null;
+  let micTrackEvents = null;
+  let shareAnalyser = null;
+  let sharedPeak = MIN_DB;
+  let micPeak = MIN_DB;
+  let lastAudibleAt = 0;
+  let floating = null;
   /** The mode the take started in (it names the file); sources can change mid-take. */
   let takeKind = "audio";
   /** @type {AudioContext|null} */
@@ -714,7 +730,7 @@ async function init() {
   let totalPaused = 0;
   let stoppedAt = 0;
   let fallbackUrl = "";
-  /** @type {{blob: Blob, filename: string}|null} A finished take that isn't in the folder yet. */
+  /** @type {{blob: Blob, filename: string, downloadStarted?: boolean}|null} A take awaiting a folder or download. */
   let pendingSave = null;
   /** @type {Promise<any>|null} The WebM duration fixer, loaded when a recording starts so stopping is quick. */
   let durationFixer = null;
@@ -723,8 +739,6 @@ async function init() {
   let cameraState = "off";
   /** @type {MediaStream|null} The mic, owned by micPreview. Recording reads from it via the audio graph. */
   let micStream = null;
-  /** @type {MediaStream|null} The mic stream the level meter is listening to. */
-  let meterStream = null;
   /** @type {MediaStreamAudioSourceNode|null} */
   let micSource = null;
   let micState = "off";
@@ -773,8 +787,9 @@ async function init() {
     live: "",
     off: "The camera turns off while this tab is hidden.",
     starting: "Turning on the camera… Allow access if the browser asks.",
-    busy: "The camera is in use by another app. It will turn on here as soon as that app releases it.",
-    blocked: "Camera access is blocked. Allow it from the site settings in the address bar, then try again.",
+    busy: "The camera could not start. It may be in use by another app. Retrying automatically.",
+    blocked: "Camera access needs your permission.",
+    waiting: "Still waiting for camera access.",
     missing: "No camera found. Connect one or pick another camera below.",
   };
 
@@ -787,7 +802,7 @@ async function init() {
         "Could not start the camera: " + (error instanceof Error ? error.message : String(error)))
       : "Choose a screen, window, or tab to preview it here before you record.";
     stagePlaceholder.dataset.tone = camera && !["off", "starting", "live"].includes(cameraState) ? "warn" : "";
-    cameraRetry.classList.toggle("d-none", !camera || ["off", "starting", "live"].includes(cameraState));
+    cameraRetry.classList.toggle("d-none", !camera || ["off", "starting", "live", "blocked", "waiting"].includes(cameraState));
     shareStart.classList.toggle("d-none", mode !== "screen" || !!screenStream);
   };
 
@@ -1048,13 +1063,48 @@ async function init() {
     if (track && stagePipeline.source !== track) stagePipeline.setSource(track);
   };
 
-  /** Mixes shared tab/system audio into the take, but only while the screen is what's being shown. */
+  const trackIsAudible = (track) => track?.readyState === "live" && track.enabled && !track.muted;
+
+  const updateMixGains = () => {
+    if (!recordMix) return;
+    const both = trackIsAudible(micStream?.getAudioTracks()[0]) && trackIsAudible(sharedTrack);
+    // Two in-phase full-scale inputs can sum to +6 dBFS. Leave that headroom only while both are live.
+    const gain = both ? 0.5 : 1;
+    micGain.gain.value = gain;
+    shareGain.gain.value = gain;
+  };
+
+  const watchAudioTrack = (track, onChange) => {
+    const events = new AbortController();
+    for (const event of ["mute", "unmute", "ended"])
+      track?.addEventListener(event, onChange, { signal: events.signal });
+    return events;
+  };
+
+  /** Follow actual tracks, including changes that the native tab switcher makes without a new picker call. */
   const connectScreenAudio = () => {
+    const track = mode === "screen" ? screenStream?.getAudioTracks().find((item) => item.readyState === "live") : null;
+    if ((track ?? null) === sharedTrack) return;
     screenAudioSource?.disconnect();
+    shareTrackEvents?.abort();
     screenAudioSource = null;
-    if (!recordMix || mode !== "screen" || !screenStream?.getAudioTracks().length) return;
-    screenAudioSource = audioContext.createMediaStreamSource(screenStream);
-    screenAudioSource.connect(recordMix);
+    sharedTrack = track ?? null;
+    sharedPeak = MIN_DB;
+    if (sharedTrack) {
+      shareTrackEvents = watchAudioTrack(sharedTrack, () => {
+        sharedPeak = MIN_DB;
+        connectScreenAudio();
+        updateMixGains();
+        renderAudioInputs();
+      });
+      ensureAudioContext();
+      screenAudioSource = audioContext.createMediaStreamSource(new MediaStream([sharedTrack]));
+      screenAudioSource.connect(shareAnalyser);
+      if (shareGain) screenAudioSource.connect(shareGain);
+      startAnimation();
+    }
+    updateMixGains();
+    renderAudioInputs();
   };
 
   const SURFACES = { monitor: "Screen", window: "Window", browser: "Tab" };
@@ -1073,6 +1123,8 @@ async function init() {
       video: { frameRate: { ideal: 15, max: 15 } },
       audio: true,
       systemAudio: "include",
+      windowAudio: "window",
+      audioSelection: "preferred",
       selfBrowserSurface: "exclude",
       // Lets Chrome offer "Share this tab instead" while sharing.
       surfaceSwitching: "include",
@@ -1082,6 +1134,7 @@ async function init() {
     track.addEventListener("ended", () => onScreenEnded(stream));
     const previous = screenStream;
     screenStream = stream;
+    for (const event of ["addtrack", "removetrack"]) stream.addEventListener(event, connectScreenAudio);
     previous?.getTracks().forEach((item) => item.stop());
     connectScreenAudio();
     renderShare();
@@ -1103,10 +1156,7 @@ async function init() {
     if (stream !== screenStream) return;
     if (mode === "screen" && phase === "countdown") cancelCountdown?.();
     else if (mode === "screen" && phase === "recording") stopRecording();
-    screenStream = null;
-    connectScreenAudio();
-    renderShare();
-    if (mode === "screen" && phase === "idle") refreshStage();
+    stopScreenShare();
   };
 
   /** Shares, reporting anything but a cancelled picker. */
@@ -1125,17 +1175,11 @@ async function init() {
       // Mid-take, a camera that's restarting leaves the recording on its last frame until it's back.
       if (mode === "camera" && (stream || phase === "idle")) refreshStage();
       renderStageHint(error);
+      cameraRecovery(state);
     },
   });
 
-  /** Connects the level meter to a mic stream (or disconnects it), creating the audio graph on first use. */
-  const attachMeter = (stream) => {
-    if (stream === meterStream) return;
-    micSource?.disconnect();
-    micSource = null;
-    meterStream = stream;
-    history = [];
-    if (!stream) return updateLevel();
+  const ensureAudioContext = () => {
     if (!audioContext || audioContext.state === "closed") {
       audioContext = new AudioContext();
       // Chrome may keep page audio suspended until the first click or key press after a reload.
@@ -1144,23 +1188,48 @@ async function init() {
       // 4096 samples ≈85 ms at 48 kHz. Sampling every 50 ms overlaps windows,
       // making short clipping peaks much less likely to fall between measurements.
       analyser.fftSize = 4096;
+      shareAnalyser = audioContext.createAnalyser();
+      shareAnalyser.fftSize = analyser.fftSize;
       samples = new Float32Array(analyser.fftSize);
     }
     // Chrome lets a capturing page start audio without a click, but resume() just in case.
     audioContext.resume().catch(() => {});
     updateMeterNote();
+  };
+
+  /** Connects the mic meter and, during a take, the mic's input to the stable audio mix. */
+  const attachMeter = (stream) => {
+    if (stream === micStream) return;
+    micSource?.disconnect();
+    micTrackEvents?.abort();
+    micSource = null;
+    micStream = stream;
+    history = [];
+    micPeak = MIN_DB;
+    updateMixGains();
+    renderAudioInputs();
+    if (!stream) return;
+    micTrackEvents = watchAudioTrack(stream.getAudioTracks()[0], () => {
+      micPeak = MIN_DB;
+      history = [];
+      updateMixGains();
+      renderAudioInputs();
+      updateLevel();
+    });
+    ensureAudioContext();
     micSource = audioContext.createMediaStreamSource(stream);
     micSource.connect(analyser);
     // Mid-take, a newly chosen mic goes straight into the recording.
-    if (recordMix) micSource.connect(recordMix);
+    if (micGain) micSource.connect(micGain);
     startAnimation();
   };
 
   const MIC_BADGES = {
     off: ["Mic off", "The microphone turns off while this tab is hidden."],
     starting: ["Mic…", "Turning on the microphone. Allow access if the browser asks."],
-    busy: ["Mic busy", "Another app is using the microphone. Retrying until it's free."],
-    blocked: ["Mic blocked", "Microphone access is blocked. Allow it from the site settings in the address bar."],
+    busy: ["Mic busy", "The microphone could not start. It may be in use by another app. Retrying."],
+    blocked: ["Mic access needed", "See the microphone permission controls below."],
+    waiting: ["Mic waiting", "Still waiting for microphone access."],
     missing: ["No mic", "No microphone found."],
     error: ["Mic error", "Could not start the microphone."],
   };
@@ -1179,7 +1248,6 @@ async function init() {
     open: () => getMicrophone(micSelect.value),
     onState: (state, stream) => {
       micState = state;
-      micStream = stream;
       if (stream) {
         const available = micModesFor(stream.getAudioTracks()[0]?.getCapabilities?.());
         if (!available.includes(micMode)) {
@@ -1189,11 +1257,51 @@ async function init() {
         }
         renderMicModes(available);
       }
-      // A mic that's restarting mid-take leaves the recording silent until it's back.
-      if (stream || phase === "idle") attachMeter(stream);
+      attachMeter(stream);
       updateLevel();
+      micRecovery(state);
     },
   });
+
+  /** Native elements recover a previous denial. Reopen through the existing path to keep the selected format. */
+  const permissionRecovery = (row, kind, preview) => {
+    const tag = document.createElement(kind);
+    const native = typeof tag.setConstraints === "function" ? tag : document.createElement("usermedia");
+    const supported = typeof native.setConstraints === "function";
+    if (supported) {
+      if (native !== tag) native.setConstraints({ [kind === "camera" ? "video" : "audio"]: true });
+      else native.setConstraints({});
+      native.addEventListener("stream", () => {
+        native.stream?.getTracks().forEach((track) => track.stop());
+        preview.restart();
+      });
+      native.addEventListener("cancel", () => {
+        row.firstElementChild.textContent = "Permission prompt dismissed. Try again when ready.";
+      });
+      native.addEventListener("error", () => {
+        if (["busy", "missing"].includes(mediaErrorKind(native.error))) preview.restart();
+      });
+    }
+    const retry = document.createElement("button");
+    retry.className = "chip-button";
+    retry.type = "button";
+    retry.textContent = "Try again";
+    retry.addEventListener("click", () => preview.restart());
+    return (state) => {
+      row.hidden =
+        (kind === "camera" && mode !== "camera") ||
+        !["blocked", "waiting", ...(kind === "microphone" ? ["busy", "missing", "error"] : [])].includes(state);
+      if (row.hidden) return;
+      const permission = state === "blocked" || state === "waiting";
+      row.lastElementChild.replaceChildren(permission && supported ? native : retry);
+      row.firstElementChild.textContent = permission
+        ? (kind === "camera" ? "Camera" : "Microphone") + (state === "waiting" ? " access is still pending. " : " access needs permission. ") +
+          (supported ? "Use the browser control below. If it stays blocked, check site settings." : "Check site settings in the address bar, then try again.")
+        : { busy: "The microphone may be in use. Retrying automatically.", missing: "No microphone found. Connect one or pick another.", error: "Could not start the microphone." }[state];
+    };
+  };
+  const micRecovery = permissionRecovery($("#mic-recovery"), "microphone", micPreview);
+  const cameraRecovery = permissionRecovery($("#camera-recovery"), "camera", cameraPreview);
 
   // Hold the camera and mic while this tab is visible, even if another window is in front, and always during a take.
   // A hidden, idle tab releases them for other apps; showing it again reopens them, retrying until they're free.
@@ -1227,7 +1335,9 @@ async function init() {
     // Leaving screen mode while idle ends the share, so the browser's "sharing" bar doesn't linger.
     if (mode !== "screen" && phase === "idle") stopScreenShare();
     syncPreview();
+    cameraRecovery(cameraState);
     connectScreenAudio();
+    renderAudioInputs();
     refreshStage();
     renderShare();
   };
@@ -1268,7 +1378,7 @@ async function init() {
       recordingStatus.textContent = "Allow saving to “" + directoryHandle.name + "” in the browser's prompt…";
       permission = await directoryHandle.requestPermission({ mode: "readwrite" });
     }
-    if (permission !== "granted") return chooseDirectory();
+    if (permission !== "granted") throw new DOMException("Folder permission was not granted.", "NotAllowedError");
     return directoryHandle;
   };
 
@@ -1282,6 +1392,7 @@ async function init() {
     saveFallbackText.textContent = message;
     saveFallback.classList.remove("d-none");
     if (phase === "idle") recordingStatus.textContent = "Not saved yet: " + pendingSave.filename;
+    updateFloating();
   };
 
   /**
@@ -1291,6 +1402,8 @@ async function init() {
    */
   const saveRecording = async (blob, filename, directory) => {
     const take = (pendingSave = { blob, filename });
+    recordButton.disabled = true;
+    updateFloating();
     // If no browser prompt appears (or the user misses it), don't leave them stuck on "Saving…".
     const slow = setTimeout(
       () => showPendingSave("Still waiting to save. If no browser prompt appeared, save it here instead:"),
@@ -1304,10 +1417,13 @@ async function init() {
       const writable = await file.createWritable();
       await writable.write(blob);
       await writable.close();
+      if (pendingSave !== take) return;
       pendingSave = null;
       saveFallback.classList.add("d-none");
+      recordButton.disabled = false;
       await updateFolderUi();
       if (phase === "idle") recordingStatus.textContent = "Saved " + filename + " · " + formatBytes(blob.size);
+      updateFloating();
       await renderRecordings(filename);
     } catch (error) {
       if (pendingSave !== take) return;
@@ -1389,43 +1505,77 @@ async function init() {
     levelBadge.dataset.level = level.color;
   };
 
+  /** Keep the controls truthful even when an attached track is temporarily muted. */
+  const renderAudioInputs = () => {
+    const micTrack = micStream?.getAudioTracks()[0];
+    const share = mode === "screen";
+    const surface = screenStream?.getVideoTracks()[0]?.getSettings().displaySurface;
+    // Older pickers can return system audio with window video. Avoid inferring the audio scope from video alone.
+    const sharedLabel = surface === "browser" ? "Tab audio" : "Shared audio";
+    const render = (label, meter, name, track, peak, off) => {
+      const live = trackIsAudible(track);
+      const text = name + (live ? " on" : track?.readyState === "live" ? " muted" : off);
+      if (label.textContent !== text) label.textContent = text;
+      meter.value = live ? peak : MIN_DB;
+    };
+    audioInputs.hidden = !share;
+    render(micLevelLabel, micLevel, "Mic", micTrack, micPeak, " off");
+    render(shareLevelLabel, shareLevel, sharedLabel, sharedTrack, sharedPeak, " off");
+    if (floating) {
+      render(floating.micLabel, floating.mic, "Mic", micTrack, micPeak, " off");
+      render(floating.shareLabel, floating.share, sharedLabel, sharedTrack, sharedPeak, " off");
+      floating.sharedRow.hidden = !share;
+    }
+  };
+
   const elapsedMs = (now = performance.now()) => {
     if (!startedAt) return 0;
     const end = stoppedAt || pausedAt || now;
     return end - startedAt - totalPaused;
   };
 
-  // Warn early if the mic is muted or the wrong device is selected, rather than discovering it after a long take.
-  const isSilent = (now) =>
-    elapsedMs(now) > SILENT_MS + 1000 && history.slice(-SILENT_MS / SAMPLE_MS).every((db) => db < SILENT_DB);
-
   const updateStatus = (now = performance.now()) => {
     if (!recorder) return;
     const paused = recorder.state === "paused";
-    const silent = !paused && isSilent(now);
+    const silent = !paused && now - lastAudibleAt >= SILENT_MS;
     recordingStatus.classList.toggle("warn", silent);
     recordingStatus.textContent = paused
       ? "Paused · " + formatBytes(recordedBytes)
       : silent
-        ? "No sound for 3s. Is your microphone muted?"
+        ? "No audio signal for 3s. Check the input levels."
         : statusLabel + " · " + formatBytes(recordedBytes);
   };
 
+  const updateMeters = (now) => {
+    if (now - lastSampleAt < SAMPLE_MS) return;
+    lastSampleAt = now;
+    connectScreenAudio();
+    updateMixGains();
+    // Keep metering while idle or paused, so you can check your level before (re)starting.
+    const sample = (node, track) => {
+      if (!trackIsAudible(track) || audioContext?.state !== "running") return MIN_DB;
+      node.getFloatTimeDomainData(samples);
+      return peakDb(samples);
+    };
+    micPeak = sample(analyser, micStream?.getAudioTracks()[0]);
+    sharedPeak = sample(shareAnalyser, sharedTrack);
+    if (micSource) {
+      history.push(micPeak);
+      if (history.length > HISTORY_POINTS) history.shift();
+      updateLevel();
+    }
+    if (Math.max(micPeak, sharedPeak) >= SILENT_DB || recorder?.state === "paused") lastAudibleAt = now;
+    renderAudioInputs();
+    if (phase === "recording") updateStatus(now);
+  };
+
   const animate = (now) => {
-    if (!meterStream && !recorder) {
+    if (!micStream && !screenStream && !recorder) {
       animationFrame = 0;
       drawWaveform();
       return;
     }
-    // Keep metering while idle or paused, so you can check your level before (re)starting.
-    if (meterStream && micSource && now - lastSampleAt >= SAMPLE_MS) {
-      analyser.getFloatTimeDomainData(samples);
-      history.push(peakDb(samples));
-      if (history.length > HISTORY_POINTS) history.shift();
-      lastSampleAt = now;
-      updateLevel();
-      updateStatus(now);
-    }
+    updateMeters(now);
     if (recorder) {
       const time = formatDuration(elapsedMs(now));
       timer.textContent = time;
@@ -1444,13 +1594,11 @@ async function init() {
   /** Ends the take's audio mix. The camera, mic, and screen stay on for the preview. */
   const cleanupMedia = async () => {
     countdown.classList.add("d-none");
-    screenAudioSource?.disconnect();
-    screenAudioSource = null;
-    try {
-      micSource?.disconnect(recordMix);
-    } catch {
-      // The mic changed mid-take and was already disconnected.
-    }
+    if (micSource && micGain) micSource.disconnect(micGain);
+    if (screenAudioSource && shareGain) screenAudioSource.disconnect(shareGain);
+    micGain?.disconnect();
+    shareGain?.disconnect();
+    micGain = shareGain = null;
     recordMix?.stream.getTracks().forEach((track) => track.stop());
     recordMix = null;
   };
@@ -1474,7 +1622,7 @@ async function init() {
   const updateMeterNote = () => {
     const state = device.dataset.state;
     meterNote.textContent =
-      state === "idle" && meterStream && audioContext?.state === "suspended"
+      state === "idle" && (micStream || sharedTrack) && audioContext?.state === "suspended"
         ? "Not recording · click to show level"
         : ({
             idle: "Not recording",
@@ -1499,8 +1647,10 @@ async function init() {
     recordButtonText.textContent = label;
     recordButtonKey.textContent = key;
     recordButton.title = title;
-    recordButton.disabled = !["idle", "recording", "countdown"].includes(phase);
+    recordButton.disabled = (pendingSave && !pendingSave.downloadStarted) || !["idle", "recording", "countdown"].includes(phase);
     pauseButton.hidden = phase !== "recording";
+    floatButton.hidden = phase !== "recording" || !window.documentPictureInPicture;
+    updateFloating();
     // Says plainly whether the meter is showing a take or just the mic.
     updateMeterNote();
     // Size, frame rate, quality and mic mode set up the encoder, so they're fixed for a take. Sources aren't:
@@ -1514,10 +1664,67 @@ async function init() {
       input.disabled = phase === "idle" ? false : phase !== "recording" || !videoTake || input.value === "audio";
     syncPreview();
     renderShare();
-    if (phase === "idle") {
-      if (micStream) attachMeter(micStream);
-      refreshStage();
+    if (phase === "idle") refreshStage();
+  };
+
+  const updateFloating = (now = performance.now()) => {
+    if (!floating) return;
+    const { status, controls, pause, recovery, download } = floating;
+    const paused = recorder?.state === "paused";
+    const recording = phase === "recording";
+    const waiting = !saveFallback.classList.contains("d-none");
+    const text = recording
+      ? (paused ? "Paused" : "Recording") + " · " + formatDuration(elapsedMs(now))
+      : waiting ? "Take ready to save" : phase === "saving" || pendingSave ? "Saving…"
+        : recordingStatus.textContent.startsWith("Saved ") ? "Saved" : "Ready";
+    if (status.textContent !== text) status.textContent = text;
+    if (pause.textContent !== (paused ? "Resume" : "Pause")) pause.textContent = paused ? "Resume" : "Pause";
+    controls.hidden = !recording;
+    recovery.hidden = !waiting;
+    if (waiting && download.href !== downloadFallback.href) {
+      download.href = downloadFallback.href;
+      download.download = downloadFallback.download;
     }
+  };
+
+  const openFloating = async () => {
+    if (floating) return;
+    const win = await window.documentPictureInPicture.requestWindow({ width: 280, height: 170 });
+    const doc = win.document;
+    doc.title = "Record controls";
+    doc.documentElement.dataset.bsTheme = document.documentElement.dataset.bsTheme || "light";
+    const sheet = doc.createElement("link");
+    sheet.rel = "stylesheet";
+    sheet.href = new URL("style.css", location.href).href;
+    doc.head.append(sheet);
+    doc.body.className = "floating-recorder";
+    doc.body.append(doc.importNode($("#float-template").content, true));
+    const el = (selector) => doc.querySelector(selector);
+    const controller = {
+      status: el("output"), controls: el(".float-controls"), pause: el("#float-pause"),
+      recovery: el(".float-save"), download: el("#float-download"),
+      mic: el("#float-mic"), share: el("#float-share"),
+      micLabel: el("#float-mic-label"), shareLabel: el("#float-share-label"), sharedRow: el("#float-shared-row"),
+    };
+    floating = controller;
+    controller.pause.addEventListener("click", togglePause);
+    // A real PiP click propagates activation to the opener. Don't call window.focus() first: it consumes it.
+    el("#float-stop").addEventListener("click", stopRecording);
+    el("#float-save").addEventListener("click", retrySave);
+    controller.download.addEventListener("click", finishDownload);
+    win.addEventListener("pagehide", () => {
+      if (floating === controller) floating = null;
+    }, { once: true });
+    const tick = () => {
+      if (floating !== controller || win.closed) return;
+      // The opener's animation frames stop when its tab is hidden. Sample from the visible controller.
+      const now = performance.now();
+      updateMeters(now);
+      updateFloating(now);
+      win.requestAnimationFrame(tick);
+    };
+    renderAudioInputs();
+    tick();
   };
 
   const populateDevices = async () => {
@@ -1569,8 +1776,17 @@ async function init() {
   const unavailable = (state, what) =>
     new DOMException(
       "The " + what + " isn't available.",
-      { blocked: "NotAllowedError", missing: "NotFoundError" }[state] ?? "NotReadableError",
+      { blocked: "NotAllowedError", waiting: "TimeoutError", missing: "NotFoundError" }[state] ?? "NotReadableError",
     );
+
+  const waitForPreview = async (preview) => {
+    let timeout;
+    try {
+      await Promise.race([preview.settled(), new Promise((resolve) => (timeout = setTimeout(resolve, 5000)))]);
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
 
   /**
    * Returns the stream to record: the video pipeline's output (whatever source feeds it) and the take's audio mix.
@@ -1583,24 +1799,29 @@ async function init() {
     }
     if (mode === "camera") {
       // If the camera is (re)starting, e.g. after a format change, wait for it.
-      await cameraPreview.settled();
+      await waitForPreview(cameraPreview);
       if (!cameraStream) throw unavailable(cameraState, "camera");
     }
-    await micPreview.settled();
-    if (!micStream) throw unavailable(micState, "microphone");
-    attachMeter(micStream);
+    await waitForPreview(micPreview);
+    if (!micStream && mode !== "screen") throw unavailable(micState, "microphone");
+    ensureAudioContext();
     await audioContext.resume();
 
-    // Record exactly the chosen channel count (some mics only give stereo with processing off), and mix in
-    // tab/system audio if it was shared. The meter shows only the mic.
+    // Keep a single output track so the inputs can change without stopping MediaRecorder.
     recordMix = audioContext.createMediaStreamDestination();
     recordMix.channelCount = MIC_MODES[micMode].channels;
-    micSource.connect(recordMix);
-    connectScreenAudio();
+    micGain = audioContext.createGain();
+    shareGain = audioContext.createGain();
+    micGain.connect(recordMix);
+    shareGain.connect(recordMix);
+    micSource?.connect(micGain);
+    screenAudioSource?.connect(shareGain);
+    updateMixGains();
     const [audioTrack] = recordMix.stream.getAudioTracks();
     if (mode === "audio") return new MediaStream([audioTrack]);
 
     const source = currentVideoTrack();
+    if (!source || source.readyState !== "live") throw new DOMException("The video source ended.", "AbortError");
     // Record the resized frames the preview shows (its pipeline is usually already running).
     await setStage(source, mode);
     if (stagePipeline) stagePipeline.output.contentHint = source.contentHint;
@@ -1634,7 +1855,8 @@ async function init() {
     });
 
   const startRecording = async () => {
-    if (phase !== "idle") return;
+    if (phase !== "idle" || (pendingSave && !pendingSave.downloadStarted)) return;
+    pendingSave = null;
     phase = "starting";
     syncUi();
     saveFallback.classList.add("d-none");
@@ -1669,6 +1891,7 @@ async function init() {
       chunks = [];
       recordedBytes = 0;
       startedAt = performance.now();
+      lastAudibleAt = startedAt;
       startedDate = new Date();
       pausedAt = 0;
       totalPaused = 0;
@@ -1717,12 +1940,12 @@ async function init() {
       syncUi();
       // Chrome reports a cancelled screen picker as NotAllowedError.
       if (error instanceof DOMException && error.name === "AbortError") resetRecorderUi("Cancelled.");
-      else if (error instanceof DOMException && error.name === "NotAllowedError")
+      else if (error instanceof DOMException && ["NotAllowedError", "TimeoutError"].includes(error.name))
         resetRecorderUi(
-          mode === "screen" ? "Screen sharing cancelled." : "Permission denied. Allow it in site settings.",
+          mode === "screen" ? "Screen sharing cancelled." : "Check the camera or microphone access controls below.",
         );
       else if (mediaErrorKind(error) === "busy") {
-        resetRecorderUi("The " + (mode === "camera" ? "camera or " : "") + "microphone is in use by another app.");
+        resetRecorderUi("A recording device could not start. It may be in use by another app.");
         recordingStatus.classList.add("warn");
       } else {
         recordingStatus.textContent = "Could not start recording.";
@@ -1746,6 +1969,7 @@ async function init() {
       pauseIcon.className = "bi bi-pause-fill";
     }
     syncUi();
+    lastAudibleAt = performance.now();
     updateStatus();
   };
 
@@ -2060,10 +2284,20 @@ async function init() {
     else if (phase === "countdown") cancelCountdown?.();
   });
   pauseButton.addEventListener("click", togglePause);
+  floatButton.addEventListener("click", () => openFloating().catch((error) => showError("Could not open floating controls", error)));
   // A click here can open the folder picker (the browser needs a click for that).
-  saveRetry.addEventListener("click", () => {
+  const retrySave = () => {
     if (pendingSave) saveRecording(pendingSave.blob, pendingSave.filename, chooseDirectory());
-  });
+  };
+  const finishDownload = () => {
+    if (!pendingSave) return;
+    // The browser may show a Save dialog after this click. Keep both recovery options until the next take.
+    pendingSave.downloadStarted = true;
+    recordButton.disabled = false;
+    recordingStatus.textContent = "Download started.";
+  };
+  saveRetry.addEventListener("click", retrySave);
+  downloadFallback.addEventListener("click", finishDownload);
   refreshButton.addEventListener("click", () => renderRecordings().catch(reportListError));
   showAllButton.addEventListener("click", () => {
     showAll = true;
@@ -2084,8 +2318,7 @@ async function init() {
   document.addEventListener("keydown", (event) => {
     const target = /** @type {HTMLElement} */ (event.target);
     if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-    // Leave keys to the dialog (Esc closes it) and to text fields.
-    // Leave keys to text fields, but not to the mode buttons or sliders (clicking those focuses a hidden input).
+    // Leave keys to the dialog and text fields. Keep shortcuts available on mode buttons and sliders.
     const typing = target.closest('input:not([type="radio"]):not([type="range"]), textarea, select, [contenteditable]');
     if (confirmDialog.open || typing) return;
     const key = event.key.toLowerCase();
@@ -2102,7 +2335,7 @@ async function init() {
   });
 
   window.addEventListener("beforeunload", (event) => {
-    if (phase !== "idle" || pendingSave) {
+    if (phase !== "idle" || (pendingSave && !pendingSave.downloadStarted)) {
       event.preventDefault();
       event.returnValue = "";
     }
@@ -2113,6 +2346,17 @@ async function init() {
     if (cameraState !== "live") cameraPreview.restart();
     if (micState !== "live") micPreview.restart();
   });
+  for (const [name, preview, state] of [
+    ["camera", cameraPreview, () => cameraState],
+    ["microphone", micPreview, () => micState],
+  ]) {
+    navigator.permissions?.query({ name }).then((permission) => {
+      permission.addEventListener("change", () => {
+        if ((permission.state !== "granted" && state() === "live") ||
+            (permission.state === "granted" && ["blocked", "waiting"].includes(state()))) preview.restart();
+      });
+    }).catch(() => {});
+  }
 
   renderMicModes([micMode]);
   setMode(new URLSearchParams(location.hash.replace(/^#\??/, "")).get("mode") ?? "audio");

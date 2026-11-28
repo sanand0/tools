@@ -6,6 +6,7 @@
   --ink: #1c1c1a;
   --muted: #5d5a53;
   --accent: #ff4f00;
+  --accent-text: #a93600;
   --accent-ink: #fff;
   --key: #fcfbf8;
   --key-edge: #c9c5bb;
@@ -23,6 +24,7 @@
   --panel-edge: #2d2c2a;
   --ink: #ecebe5;
   --muted: #8f8c84;
+  --accent-text: #ff884d;
   --key: #2a2a28;
   --key-edge: #3a3936;
   --key-shadow: #050505;
@@ -179,7 +181,7 @@ kbd {
 /* No folder yet: make choosing one the obvious next step */
 .folder-chip[data-tone="off"] {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ---------- Display ---------- */
@@ -219,7 +221,85 @@ kbd {
     "top top"
     "stage stage"
     "timer meter"
+    "inputs inputs"
     "status status";
+}
+
+.audio-inputs {
+  grid-area: inputs;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.9rem;
+  font-size: 0.75rem;
+}
+
+.audio-inputs > div,
+.float-audio {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.audio-inputs meter,
+.float-audio meter {
+  inline-size: 4rem;
+  block-size: 0.7rem;
+  accent-color: #198754;
+}
+
+.audio-inputs[hidden],
+.media-recovery[hidden],
+#float-button[hidden],
+.floating-recorder [hidden] {
+  display: none;
+}
+
+.media-recovery {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.media-recovery > div {
+  margin-top: 0.4rem;
+}
+
+.floating-recorder {
+  color-scheme: light;
+  margin: 0;
+  padding: 0.65rem;
+  background: Canvas;
+  color: CanvasText;
+  font: 0.875rem system-ui, sans-serif;
+}
+
+[data-bs-theme="dark"] .floating-recorder {
+  color-scheme: dark;
+}
+
+.floating-recorder output {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.float-audio {
+  justify-content: space-between;
+  max-width: 16rem;
+}
+
+.float-controls,
+.float-save {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+}
+
+.floating-recorder button,
+.floating-recorder a {
+  font: inherit;
 }
 
 /* The display's bezel lights up red while a take is being recorded, amber while paused */

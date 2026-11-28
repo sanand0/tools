@@ -54,6 +54,10 @@
             <div id="meter-note" class="meter-note"></div>
           </div>
 
+          <div id="audio-inputs" class="audio-inputs" hidden>
+            <div><span id="mic-level-label">Mic</span><meter id="mic-level" min="-60" max="0" value="-60" aria-labelledby="mic-level-label"></meter></div>
+            <div><span id="share-level-label">Shared audio</span><meter id="share-level" min="-60" max="0" value="-60" aria-labelledby="share-level-label"></meter></div>
+          </div>
           <div id="timer" class="lcd-timer">00:00</div>
           <div id="recording-status" class="lcd-status" role="status" aria-live="polite">Ready to record.</div>
         </div>
@@ -65,7 +69,7 @@
             <input type="radio" class="btn-check" name="mode" id="mode-camera" value="camera" autocomplete="off" />
             <label class="mode-key" for="mode-camera" title="Record your webcam and microphone"><i class="bi bi-camera-video-fill"></i><span>Camera</span></label>
             <input type="radio" class="btn-check" name="mode" id="mode-screen" value="screen" autocomplete="off" />
-            <label class="mode-key" for="mode-screen" title="Record a screen, window, or tab with your microphone"><i class="bi bi-display"></i><span>Screen</span></label>
+            <label class="mode-key" for="mode-screen" title="Record a screen, window, or tab"><i class="bi bi-display"></i><span>Screen</span></label>
           </div>
 
           <div id="estimate" class="estimate">
@@ -74,6 +78,9 @@
           </div>
 
           <div class="transport">
+            <button id="float-button" type="button" class="chip-button" title="Open floating controls" aria-label="Open floating controls" hidden>
+              <i class="bi bi-pip"></i>
+            </button>
             <button id="pause-button" type="button" class="key key-pause" title="Pause or resume (Space)" hidden>
               <span class="cap"><i class="bi bi-pause-fill"></i></span>
               <span class="legend"><span>Pause</span> <kbd>Space</kbd></span>
@@ -83,6 +90,15 @@
               <span class="legend"><span>Record</span> <kbd>R</kbd></span>
             </button>
           </div>
+        </div>
+
+        <div id="mic-recovery" class="alert alert-warning media-recovery" hidden>
+          <span></span>
+          <div></div>
+        </div>
+        <div id="camera-recovery" class="alert alert-warning media-recovery" hidden>
+          <span></span>
+          <div></div>
         </div>
 
         <div id="save-fallback" class="save-fallback d-none" role="alert">
@@ -179,6 +195,20 @@
       </section>
     </div>
   </main>
+
+  <template id="float-template">
+    <output aria-live="off"></output>
+    <div class="float-audio"><span id="float-mic-label">Mic</span><meter id="float-mic" min="-60" max="0" value="-60" aria-labelledby="float-mic-label"></meter></div>
+    <div id="float-shared-row" class="float-audio" hidden><span id="float-share-label">Shared audio</span><meter id="float-share" min="-60" max="0" value="-60" aria-labelledby="float-share-label"></meter></div>
+    <div class="float-controls">
+      <button id="float-pause" type="button">Pause</button>
+      <button id="float-stop" type="button">Stop &amp; save</button>
+    </div>
+    <div class="float-save" hidden>
+      <button id="float-save" type="button">Save to folder…</button>
+      <a id="float-download" download>Download</a>
+    </div>
+  </template>
 
   <dialog id="confirm-dialog" class="confirm" closedby="any" aria-labelledby="confirm-message">
     <form method="dialog">

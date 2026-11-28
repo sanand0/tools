@@ -1,12 +1,12 @@
 # Record
 
-Record audio, camera, or screen and save it locally.
+Record audio, camera, or screen with live audio meters and save it locally.
 
 ## Modes
 
 - **Audio**: microphone only, WebM/Opus.
 - **Camera**: webcam, in a native format you pick, scaled down to the size you pick.
-- **Screen**: press Record, then pick a screen, window, or tab in the browser's sharing dialog. Tab/system audio is mixed in with the mic when shared. Clicking the browser's "Stop sharing" saves the take.
+- **Screen**: use **Choose what to share** to check the picture and audio first, or press Record to open the picker. Enable audio in the picker if you want it. The two meters below the preview show which inputs are on, muted, or off, and whether each has a signal. Screen recording can start with either input or with neither. Clicking the browser's **Stop sharing** ends the take and saves it if the folder is already writable.
 
 Screen mode gives a 3-second countdown so you can switch windows; camera starts at once, since the preview is already live.
 
@@ -17,7 +17,7 @@ Screen mode gives a 3-second countdown so you can switch windows; camera starts 
 - **Size**: camera ¼ to full size of the native format (default ½); screen 360p to 1080p (default 720p). The shape is always kept, so nothing is cropped.
 - **Frame rate**: camera 5–30 fps (default 15); screen 2–15 fps (default 5, which keeps text legible in small files).
 - **Quality**: Low, Medium, High (½×, 1×, 2× the bitrate). Medium keeps the original bits per pixel: 48 kbps for 426×240 at 15 fps (camera), 96 kbps for 1280×720 at 5 fps (screen).
-- **The preview shows the result.** The camera and screen views show the video at the chosen size and frame rate, encoded at the chosen quality and decoded again, so blur and blockiness look as they will in the file. (Chrome hands MediaRecorder full-size frames even from a "scaled" track, so the tool resizes each frame itself; the same resized frames are previewed and recorded.)
+- **The preview shows the effect of your settings.** The camera and screen views encode and decode video at the chosen size, frame rate, and bitrate so you can spot blurring or blockiness. The preview and recording use the same resized frames. Their separate encoders can allocate bits differently.
 - **Mic mode**, from what the mic supports: **Voice · mono** (echo cancellation and noise suppression, 12 kbps), **Raw · mono** (no processing, 24 kbps) and **Raw · stereo** (48 kbps). Mics capture at a single native rate (usually 48 kHz, which Opus uses anyway), so processing and channels are the real choices. Raw mono is mixed down if the mic only delivers stereo without processing.
 
 Video uses AV1 when MediaRecorder supports it (Chrome/Edge 113+), falling back to VP9, then VP8. Audio is Opus.
@@ -27,7 +27,7 @@ Video uses AV1 when MediaRecorder supports it (Chrome/Edge 113+), falling back t
 - Camera mode shows a live, mirrored preview as soon as you select it, so you can frame the shot before recording. The recording isn't mirrored.
 - The recorder sits top-centre, just under a laptop's webcam, so you look close to the lens while watching yourself. The library is below.
 - The camera and mic stay on while this tab is visible, even when another window is in front. Hiding the tab (switching tabs or minimising) releases them for other apps; showing it again turns them back on.
-- If another app is using the camera, it says so and retries every 2 seconds until the camera is free. A **Try again** button retries immediately.
+- A camera or microphone that fails to start is retried every 2 seconds if it may be busy. **Try again** retries immediately. If the browser denies access or the prompt stalls, use the in-page camera or microphone permission control. On older browsers, allow access in the address-bar site settings and use **Try again**.
 - If the remembered camera is unplugged, it falls back to the default camera.
 
 ## Recording
@@ -37,9 +37,11 @@ Video uses AV1 when MediaRecorder supports it (Chrome/Edge 113+), falling back t
 - Shows a rolling five-second microphone level history with a fixed dBFS scale, so quiet and loud speech remain visually comparable. It runs even when idle or paused so you can check your level, but then it's dimmed and labelled "Not recording" or "Paused".
 - In camera and screen modes the meter sits beside the timer, below the picture, so it's clearly not part of the video.
 - Marks recent speech levels as Quiet, Soft, Good, Hot, or Clipping; the target band is −18 to −6 dBFS.
-- Warns if the mic has been silent for 3 seconds (muted or wrong device).
+- Warns after 3 seconds without a signal on any active input. In Screen mode, both inputs are monitored before recording and while paused as well as during the take. When both are active, each is attenuated by 6 dB before summing to leave mixing headroom.
 - Shows the growing file size, and puts the timer in the tab title so a background recording isn't forgotten.
 - Supports pause/resume. To throw a take away, stop it and delete it from the library (deleting asks first).
+- Click the floating-window button beside Pause to open a compact always-on-top timer, meters, and Pause and Stop controls. Closing it leaves the take running. Tab capture keeps the separate controller out of the picture. Whole-display capture can include it if the window is on the captured display.
+- Use **Change…** or the browser's tab-switching controls to switch what you share mid-take. The shared-audio meter follows the stream the browser actually delivers. Window and system audio depend on the browser and OS.
 - Keyboard shortcuts: <kbd>R</kbd> record, <kbd>Space</kbd> pause/resume, <kbd>S</kbd> stop and save, <kbd>Esc</kbd> cancel the screen countdown.
 - Lets you pick the microphone, mic mode, camera, format, size, frame rate and quality; the choices are remembered.
 - The mode is kept in the URL (`#?mode=screen`), so each mode can be bookmarked.
@@ -50,6 +52,8 @@ Video uses AV1 when MediaRecorder supports it (Chrome/Edge 113+), falling back t
 - Stores the directory handle in IndexedDB, so Chrome/Edge can reuse the same folder on later visits when permission persists.
 - Lists the recordings in that folder, newest first and grouped by day, with playback, filename copy, rename, and delete.
 - Recording never waits for the folder. You're asked for a folder (or to re-allow access to it) when you stop, since the browser only shows those prompts right after a click or key press.
-- If the take can't be written (prompt dismissed or never shown, or stopped from the browser's "Stop sharing" bar), a box offers **Save to folder…** and **Download**, and leaving the page warns you.
+- If the take can't be written, **Save to folder…** and **Download** are available in the main and floating windows. Save or download the current take before starting another. If offered, **Allow on every visit** keeps folder access across sessions.
 
 Automatic gain control is always off, so the level meter reflects the recorded input level.
+
+See [the browser checks and compression experiments](BENCHMARKS.md) for tested capabilities, actual sizes, and commands to reproduce the results.
