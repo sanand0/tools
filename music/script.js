@@ -111,6 +111,7 @@ const shortcutFor = (action) =>
 const speeds = [
   0.25, 0.33, 0.5, 0.75, 1, 1.25, 1.33, 1.5, 1.75, 2, 2.5, 3, 4, 5, 10,
 ];
+const pageSize = () => matchMedia("(max-width: 600px)").matches ? 60 : 200;
 let prefs = {};
 try {
   prefs = JSON.parse(localStorage.getItem("music-preferences") || "{}");
@@ -138,7 +139,7 @@ const state = {
     ? Math.min(1, Math.max(0, prefs.volume))
     : 1,
   tab: "queue",
-  limit: 200,
+  limit: pageSize(),
 };
 let objectURL,
   playbackToken = 0,
@@ -165,6 +166,32 @@ const queueStatus = (entry) =>
 const volumeToAudio = (value) => value ** 1.2;
 // Session-only resume points: update on meaningful events, expire lazily at starts.
 const resumePositions = new Map();
+const RESUME_KEY = "music-resume";
+function clearResume() {
+  try { localStorage.removeItem(RESUME_KEY); } catch { /* Optional storage. */ }
+}
+function persistResume() {
+  if (!state.folder || !state.current || !activeStart?.logged) return;
+  try {
+    const position = resumePositions.get(state.current.id)?.position || 0;
+    if (position) {
+      const value = JSON.stringify({
+        folder: state.folder.name, path: state.current.path, position,
+      });
+      if (localStorage.getItem(RESUME_KEY) !== value)
+        localStorage.setItem(RESUME_KEY, value);
+    } else clearResume();
+  } catch { /* Optional storage. */ }
+}
+function restoreResume() {
+  if (!state.current || activeStart) return;
+  try {
+    const point = JSON.parse(localStorage.getItem(RESUME_KEY) || "null");
+    if (point?.folder === state.folder.name && point.path === state.current.path &&
+        Number.isFinite(point.position) && point.position > 0)
+      resumePositions.set(state.current.id, { position: point.position, updated: Date.now() });
+  } catch { /* Optional storage. */ }
+}
 function rememberPosition() {
   if (!state.current || !activeStart?.logged) return;
   const position = audio.currentTime;
@@ -179,6 +206,7 @@ function rememberPosition() {
     resumePositions.delete(state.current.id);
   else if (resumePositions.get(state.current.id)?.position !== position)
     resumePositions.set(state.current.id, { position, updated: Date.now() });
+  persistResume();
 }
 const getState = () => ({
   current: state.current?.id ?? null,
@@ -531,8 +559,8 @@ function getTrack(id) {
   );
 }
 
-// IndexedDB holds ONE directory handle, never music metadata or history.
-async function savedFolder(value) {
+// Store the root handle and a replaceable library snapshot, never audio bytes.
+async function savedFolder(value, key = "root") {
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open("music-folder", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("handle");
@@ -543,8 +571,8 @@ async function savedFolder(value) {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction("handle", value ? "readwrite" : "readonly");
       const request = value
-        ? tx.objectStore("handle").put(value, "root")
-        : tx.objectStore("handle").get("root");
+        ? tx.objectStore("handle").put(value, key)
+        : tx.objectStore("handle").get(key);
       tx.oncomplete = () => resolve(request.result);
       tx.onerror = () => reject(tx.error);
     });
@@ -558,6 +586,7 @@ async function connect(change = false) {
       "This browser cannot open a writable folder. Use current Edge or Chrome on desktop over HTTPS (or localhost).",
     );
   let folder = state.folder;
+  const previousFolder = folder;
   if (!change && folder) {
     const permission = await folder.requestPermission({ mode: "readwrite" });
     if (permission !== "granted")
@@ -575,89 +604,191 @@ async function connect(change = false) {
     stopCurrent();
     state.past = [];
     resumePositions.clear();
+    clearResume();
     state.playlist = "";
     state.history = [];
   }
+  if (change || folder !== previousFolder) clearResume();
   state.folder = folder;
   try {
-    await savedFolder(folder);
+    if (folder !== previousFolder) await savedFolder(folder);
   } catch {
     /* Session-only access is sufficient. */
   }
-  await refresh();
+  await refresh({ cached: !change && !pendingPlaylist });
   if (pendingPlaylist) {
     const pending = pendingPlaylist;
     pendingPlaylist = null;
     await playM3U(pending);
   }
 }
-async function refresh() {
-  if (!state.folder) throw new Error("Choose your Music folder first.");
-  if ((await state.folder.queryPermission({ mode: "read" })) !== "granted")
-    throw new Error(
-      "Music folder access expired. Click Reconnect Music Folder.",
-    );
-  $("busy").hidden = false;
-  const folder = state.folder,
-    files = [],
-    playlists = [],
-    skipped = [];
-  let catalog = "",
-    readHistory = "";
+// Only the root handle is needed to reopen cached tracks. No per-song IPC until play.
+function pathHandle(folder, path) {
+  return {
+    async getFile() {
+      const parts = path.split("/");
+      const name = parts.pop();
+      let directory = folder;
+      for (const part of parts) directory = await directory.getDirectoryHandle(part);
+      return (await directory.getFileHandle(name)).getFile();
+    },
+  };
+}
+let scanGeneration = 0;
+let snapshotWrite = Promise.resolve();
+let snapshotMemory;
+async function loadSnapshot(folder) {
+  try {
+    const snapshot = snapshotMemory ?? await savedFolder(undefined, "catalog");
+    if (snapshot?.version !== 1 || !(await folder.isSameEntry(snapshot.folder))) return;
+    const tracks = snapshot.tracks.map((track) => ({
+      ...track, handle: pathHandle(folder, track.path),
+    }));
+    const byPath = new Map(tracks.map((track) => [track.path, track]));
+    return {
+      tracks,
+      playlists: snapshot.playlists.map((playlist) => ({
+        ...playlist,
+        handle: pathHandle(folder, playlist.path),
+        tracks: playlist.tracks.map((path) => byPath.get(path)),
+      })),
+      catalog: snapshot.catalog,
+      skipped: [],
+    };
+  } catch {
+    // Unsupported/evicted IndexedDB or a different folder: use a live scan.
+  }
+}
+function cacheLibrary(folder, { tracks, playlists, catalog }) {
+  const snapshot = {
+    version: 1,
+    folder,
+    catalog,
+    tracks: tracks.map(({ handle, ...track }) => track),
+    playlists: playlists.map(({ handle, tracks, ...playlist }) => ({
+      ...playlist, tracks: tracks.map((track) => track.path),
+    })),
+  };
+  snapshotMemory = snapshot;
+  snapshotWrite = snapshotWrite
+    .then(() => savedFolder(snapshot, "catalog"))
+    .catch(() => {});
+}
+async function readText(folder, path, skipped) {
+  try {
+    return await (await (await folder.getFileHandle(path)).getFile()).text();
+  } catch (error) {
+    if (error.name !== "NotFoundError") skipped.push(path + ": " + error.message);
+    return "";
+  }
+}
+async function scanLibrary(folder, previous) {
+  const files = [], playlists = [], sidecars = [], skipped = [];
+  let catalog = "";
   async function walk(directory, parent = "") {
     for await (const [name, handle] of directory.entries()) {
-      const path = parent ? `${parent}/${name}` : name;
+      const path = parent ? parent + "/" + name : name;
       try {
         if (handle.kind === "directory") await walk(handle, path);
         else if (AUDIO_PATTERN.test(name))
           files.push({ id: path, path, name, handle });
-        else if (/\.m3u8?$/i.test(name)) {
-          const file = await handle.getFile();
-          playlists.push({
-            path,
-            handle,
-            modified: file.lastModified,
-            text: await file.text(),
-          });
-        } else if (path === "musicdump.csv")
-          catalog = await (await handle.getFile()).text();
+        else if (/\.m3u8?$/i.test(name) || path === "musicdump.csv")
+          sidecars.push({ path, handle });
       } catch (error) {
-        skipped.push(`${path}: ${error.message}`);
+        skipped.push(path + ": " + error.message);
       }
     }
   }
+  await walk(folder);
+  // Bound parallel file reads instead of paying a storage round trip per M3U.
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(8, sidecars.length) }, async () => {
+    while (next < sidecars.length) {
+      const { path, handle } = sidecars[next++];
+      try {
+        const file = await handle.getFile();
+        const text = await file.text();
+        if (path === "musicdump.csv") catalog = text;
+        else playlists.push({ path, handle, modified: file.lastModified, text });
+      } catch (error) {
+        skipped.push(path + ": " + error.message);
+      }
+    }
+  }));
+  // Same paths and sidecars: skip all normalization, joins, and DOM work.
+  if (previous && !skipped.length && catalog === previous.catalog &&
+      files.length === previous.tracks.length &&
+      files.every((file, index) => file.path === previous.tracks[index].path) &&
+      playlists.length === previous.playlists.length) {
+    const old = new Map(previous.playlists.map((playlist) => [playlist.path, playlist]));
+    if (playlists.every(({ path, text, modified }) =>
+      text === old.get(path)?.text && modified === old.get(path)?.modified))
+      return null;
+  }
+  let tracks;
   try {
-    await walk(folder);
-    await Promise.all([logWrites, queueWrites]);
-    try {
-      readHistory = await (
-        await (await folder.getFileHandle("music-history.tsv")).getFile()
-      ).text();
-    } catch (error) {
-      if (error.name !== "NotFoundError")
-        skipped.push(`music-history.tsv: ${error.message}`);
-    }
-    let tracks;
-    try {
-      tracks = joinCatalog(files, catalog, folder.name);
-    } catch (error) {
-      tracks = joinCatalog(files);
-      skipped.push(
-        `musicdump.csv could not be read: ${error.message}. Using filenames.`,
-      );
-    }
-    state.tracks = tracks;
-    state.playlists = playlists
-      .sort(
-        (a, b) =>
-          b.modified - a.modified ||
-          a.path.localeCompare(b.path, undefined, { numeric: true }),
-      )
+    tracks = joinCatalog(files, catalog, folder.name);
+  } catch (error) {
+    tracks = joinCatalog(files);
+    skipped.push("musicdump.csv could not be read: " + error.message + ". Using filenames.");
+  }
+  return {
+    catalog,
+    tracks,
+    playlists: playlists
+      .sort((a, b) => b.modified - a.modified || a.path.localeCompare(b.path, undefined, { numeric: true }))
       .map((playlist) => ({
-        ...playlist,
-        ...resolveM3U(playlist.text, playlist.path, tracks, folder.name),
-      }));
-    const byPath = new Map(tracks.map((track) => [track.path, track]));
+        ...playlist, ...resolveM3U(playlist.text, playlist.path, tracks, folder.name),
+      })),
+    skipped,
+  };
+}
+function showLibrary(folder, { tracks, playlists, skipped }) {
+  state.tracks = tracks;
+  state.playlists = playlists;
+  state.playlist = state.playlists.some(
+    (playlist) => playlist.path === state.playlist,
+  )
+    ? state.playlist
+    : "";
+  $("playlist").replaceChildren(
+    Object.assign(make("option", "All tracks"), { value: "" }),
+    ...state.playlists.map((playlist) =>
+      Object.assign(
+        make("option", `${playlist.path} · ${playlist.tracks.length}`),
+        { value: playlist.path },
+      ),
+    ),
+  );
+  $("playlist").value = state.playlist;
+  $("folder-label").textContent = `${folder.name} / LOCAL MUSIC`;
+  if (skipped.length)
+    report(
+      `Skipped ${skipped.length} unreadable items: ${skipped.slice(0, 6).join("; ")}${skipped.length > 6 ? "; see files and refresh after reconnecting" : ""}`,
+    );
+  render();
+}
+async function refresh({ cached = false } = {}) {
+  if (!state.folder) throw new Error("Choose your Music folder first.");
+  if ((await state.folder.queryPermission({ mode: "read" })) !== "granted")
+    throw new Error("Music folder access expired. Click Reconnect Music Folder.");
+  const folder = state.folder;
+  const generation = ++scanGeneration;
+  $("busy").hidden = false;
+  try {
+    const snapshot = cached ? await loadSnapshot(folder) : null;
+    let library = snapshot ?? await scanLibrary(folder);
+    if (generation !== scanGeneration || folder !== state.folder) return;
+    await Promise.all([logWrites, queueWrites]);
+    const readHistory = await readText(folder, "music-history.tsv", library.skipped);
+    let byPath = new Map(library.tracks.map((track) => [track.path, track]));
+    // An externally edited queue may reference newly added files.
+    if (!(await readQueue(folder, byPath, library.skipped, !!snapshot))) {
+      library = await scanLibrary(folder);
+      byPath = new Map(library.tracks.map((track) => [track.path, track]));
+      await readQueue(folder, byPath, library.skipped);
+    }
+    const { tracks } = library;
     const resolvedHistory = resolveM3U(
       readHistory
         .split(/\r?\n/)
@@ -690,33 +821,43 @@ async function refresh() {
       ...logged,
       ...state.history.filter((entry) => entry.unwritten),
     ];
-    // Re-read the interoperable queue file on refresh, including external edits.
-    await readQueue(folder, byPath, skipped);
+    if (generation !== scanGeneration || folder !== state.folder) return;
     await saveQueue();
-    state.playlist = state.playlists.some(
-      (playlist) => playlist.path === state.playlist,
-    )
-      ? state.playlist
-      : "";
-    $("playlist").replaceChildren(
-      Object.assign(make("option", "All tracks"), { value: "" }),
-      ...state.playlists.map((playlist) =>
-        Object.assign(
-          make("option", `${playlist.path} · ${playlist.tracks.length}`),
-          { value: playlist.path },
-        ),
-      ),
-    );
-    $("playlist").value = state.playlist;
-    $("folder-label").textContent = `${folder.name} / LOCAL MUSIC`;
-    if (skipped.length)
-      report(
-        `Skipped ${skipped.length} unreadable items: ${skipped.slice(0, 6).join("; ")}${skipped.length > 6 ? "; see files and refresh after reconnecting" : ""}`,
-      );
-    state.limit = 200;
-    render();
+    restoreResume();
+    state.limit = pageSize();
+    showLibrary(folder, library);
+    if (library !== snapshot) cacheLibrary(folder, library);
+    else {
+      // Reconcile additions/deletions/metadata without blocking Play or
+      // rereading a queue the user may have changed since reconnect.
+      setTimeout(async () => {
+        if (generation !== scanGeneration || folder !== state.folder) return;
+        try {
+          const fresh = await scanLibrary(folder, snapshot);
+          if (!fresh || generation !== scanGeneration || folder !== state.folder) return;
+          const live = new Map(fresh.tracks.map((track) => [track.path, track]));
+          // Preserve occurrence identity and a playing blob even if its file
+          // disappears. Other removed files must not leave Play stuck.
+          const removed = state.queue.filter(({ track }) =>
+            !live.has(track.path) && !track.id.startsWith("launch:"));
+          state.queue = state.queue.filter((entry) =>
+            !removed.includes(entry) || (entry === state.queueCurrent && activeStart));
+          if (state.queueCurrent && !state.queue.includes(state.queueCurrent))
+            stopCurrent();
+          for (const entry of state.queue)
+            entry.track = live.get(entry.track.path) ?? entry.track;
+          if (state.queueCurrent) state.current = state.queueCurrent.track;
+          state.past = state.past.filter((entry) => state.queue.includes(entry));
+          showLibrary(folder, fresh);
+          cacheLibrary(folder, fresh);
+        } catch (error) {
+          if (generation === scanGeneration && folder === state.folder)
+            report("Library refresh failed: " + error.message);
+        }
+      }, 1000);
+    }
   } finally {
-    $("busy").hidden = true;
+    if (generation === scanGeneration) $("busy").hidden = true;
   }
 }
 function stopCurrent() {
@@ -732,7 +873,7 @@ function stopCurrent() {
   state.queueCurrent = null;
   mediaPosition();
 }
-async function readQueue(folder, byPath, skipped) {
+async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
   let text;
   try {
     text = await (
@@ -752,7 +893,7 @@ async function readQueue(folder, byPath, skipped) {
       stopCurrent();
     if (state.queueCurrent) state.current = state.queueCurrent.track;
     if (error.name === "NotFoundError" && state.queue.length) queueDirty = true;
-    return;
+    return true;
   }
   const rows = tsvParse(text.replace(/^\uFEFF/, ""));
   if (
@@ -767,8 +908,9 @@ async function readQueue(folder, byPath, skipped) {
     skipped.push(
       "queue.tsv has invalid path/status columns. Existing contents were preserved; queue changes will replace it.",
     );
-    return;
+    return true;
   }
+  if (checkSnapshot && rows.some((row) => !byPath.has(row.path))) return false;
   const sessionOnly = state.queue.flatMap((entry, index) =>
     entry.track.id.startsWith("launch:") ? [{ entry, index }] : [],
   );
@@ -804,6 +946,7 @@ async function readQueue(folder, byPath, skipped) {
   state.current = restored?.track || null;
   state.past = state.past.filter((entry) => state.queue.includes(entry));
   queueDirty = false;
+  return true;
 }
 function saveQueue() {
   if (!queueDirty) return queueWrites;
@@ -1374,7 +1517,7 @@ async function dispatch(command) {
     case "filter":
       state.query = String(query ?? "");
       $("search").value = state.query;
-      state.limit = 200;
+      state.limit = pageSize();
       state.selected = visibleTracks()[0]?.id ?? null;
       history.replaceState(
         null,
@@ -1427,7 +1570,7 @@ async function dispatch(command) {
       $("playlist").value = state.playlist;
       state.sort = null;
       state.selected = null;
-      state.limit = 200;
+      state.limit = pageSize();
       break;
     case "play-playlist":
       if (state.playlist) await playM3U(state.playlist);
@@ -1482,7 +1625,7 @@ function control(command) {
     render();
     return { ...getState(), error: error.message };
   });
-  if (!immediate) commands = handled;
+  if (!immediate || ["reconnect", "change-folder"].includes(command?.action)) commands = handled;
   return handled;
 }
 window.music = {
@@ -1838,7 +1981,7 @@ $("volume").addEventListener("input", () =>
 );
 $("theme").addEventListener("click", () => control({ action: "theme" }));
 $("more").addEventListener("click", () => {
-  state.limit += 200;
+  state.limit += pageSize();
   renderLibrary();
 });
 function focusShortcutSurface() {
@@ -1985,6 +2128,7 @@ audio.addEventListener("playing", () => {
   if (activeStart && !activeStart.logged) {
     activeStart.logged = true;
     logStart(activeStart);
+    rememberPosition();
   }
   renderPlayer();
   notify();
@@ -1999,6 +2143,7 @@ audio.addEventListener("pause", () => {
 audio.addEventListener("ended", () => {
   if (state.current) resumePositions.delete(state.current.id);
   if (activeStart) activeStart.completed = true;
+  clearResume();
   mediaPosition();
   control({ action: "next", ended: true });
 });
@@ -2213,7 +2358,7 @@ const ready = (async () => {
     if (folder) {
       state.folder = folder;
       if ((await folder.queryPermission({ mode: "read" })) === "granted")
-        await refresh();
+        await refresh({ cached: true });
       else
         report(
           "Your saved Music folder needs permission. Reconnect to load it.",
@@ -2262,6 +2407,10 @@ window.launchQueue?.setConsumer(async ({ files = [] }) => {
     }
   }
 });
-window.addEventListener("pagehide", () => {
-  if (objectURL) URL.revokeObjectURL(objectURL);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") rememberPosition();
+});
+window.addEventListener("pagehide", (event) => {
+  rememberPosition();
+  if (objectURL && !event.persisted) URL.revokeObjectURL(objectURL);
 });

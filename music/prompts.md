@@ -1,5 +1,17 @@
 # Prompts
 
+## Fast mobile reconnect, 29 Nov 2026
+
+<!-- Optimize music reconnection parsing: https://chatgpt.com/c/6b0c0494-5ad4-83ec-adec-473b4148b6a6 (Sun 29 Nov 2026, 6:55 PM SGT) -->
+
+See ~/code/tools/music on @Remote Desktop Commander graphene
+
+I have a couple of problems with this tool when I run it on my mobile. Since I've installed it as a PWA, when I open it after a certain amount of time, say a day or so, it needs me to reconnect. And that reconnection and parsing all of the files is quite slow given that my collection is over a thousand songs. Secondly, it also forgets the position of the last played song. For this to be a really smooth experience, the parsing needs to be ultra fast on my phone so that when I just click reconnect, it should load all the files and continue playing from the last spot that I had stopped playing at when I press the play button. To be fair, I'm not too fussed about the last play time because that might require continuously saving to the disk. And we may not want to do that. But if it is possible to detect when the application is being unloaded or closed or whatever on a mobile and save it at that point, that would be helpful. Treat the saving as purely optional and the fast reconnection and parsing as the primary requirement. Run benchmarks factoring in an Android Edge mobile browser and optimize as best as possible
+
+---
+
+Push the change. I will test on mobile.
+
 ## Improve music, 16 Oct 2026
 
 <!--

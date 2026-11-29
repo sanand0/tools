@@ -40,7 +40,9 @@ const cleanPath = (value) => {
   }
   return parts.join("/");
 };
+const indexes = new WeakMap();
 function fileIndex(tracks) {
+  if (indexes.has(tracks)) return indexes.get(tracks);
   const paths = new Map(tracks.map((track) => [cleanPath(track.path), track]));
   const folded = new Map();
   const names = new Map();
@@ -50,7 +52,9 @@ function fileIndex(tracks) {
     const name = basename(track.path).toLowerCase();
     names.set(name, names.has(name) ? null : track);
   }
-  return { paths, folded, names };
+  const index = { paths, folded, names };
+  indexes.set(tracks, index);
+  return index;
 }
 function resolvePath(value, parent, index, rootName = "") {
   const path = cleanPath(value);

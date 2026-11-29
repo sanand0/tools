@@ -926,6 +926,47 @@ describe("music player integration", () => {
     expect(audio.currentTime).toBeCloseTo(42);
   });
 
+  it("checkpoints on hide, restores the saved queue paused and resumes after reopening", async () => {
+    await connect();
+    const audio = nativeAudio();
+    await window.music.control({ action: "play-track", track: "Tamil/Chandramukhi.mp3" });
+    audio.currentTime = 43;
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    const point = window.localStorage.getItem("music-resume");
+    expect(JSON.parse(point)).toMatchObject({ path: "Tamil/Chandramukhi.mp3", position: 43 });
+    await page.close();
+    ({ window, document } = await loadPlayer());
+    window.showDirectoryPicker = async () => root;
+    await connect();
+    // Happy DOM does not reliably share origin storage between independent pages.
+    window.localStorage.setItem("music-resume", point);
+    await window.music.control({ action: "refresh" });
+    expect(window.music.getState()).toMatchObject({ current: "Tamil/Chandramukhi.mp3", playing: false });
+    expect(document.querySelector("#audio").getAttribute("src")).toBeNull();
+    vi.spyOn(window.HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    vi.spyOn(window.HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const result = await window.music.control({ action: "play" });
+    expect(result.error).toBeUndefined();
+    document.querySelector("#audio").dispatchEvent(new window.Event("loadedmetadata"));
+    expect(window.music.getState().position).toBe(43);
+  });
+
+  it("uses a cached reconnect without walking first and reconciles newly added files", async () => {
+    root.isSameEntry = async (other) => other === root;
+    await connect();
+    const entries = vi.spyOn(root, "entries");
+    const tamil = root.children[0];
+    tamil.children.push(fileHandle("Added.mp3", "audio"));
+    await window.music.control({ action: "reconnect" });
+    expect(entries).not.toHaveBeenCalled();
+    expect(window.music.find("")).toHaveLength(2);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await waitFor(() => window.music.find("").length === 3);
+    expect(entries).toHaveBeenCalled();
+    expect(window.music.getTrack("Tamil/Added.mp3").name).toBe("Added.mp3");
+  });
+
   it("drops resume memory after 24 hours and within the final 15 seconds", async () => {
     await connect();
     const audio = document.querySelector("#audio");
