@@ -1,5 +1,16 @@
 # Prompts
 
+## Copy ChatGPT/Claude Path, 01 Dec 2026
+
+<!--
+cd ~/code/tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+Create a new bookmarklet that resides under aiscripts/ titled "Copy ChatGPT/Claude Backup Path". This will copy the path where `~/code/scripts/{chatcli,claudecli}` will save the file on my system. For example, if I press this bookmarklet on `https://chatgpt.com/c/6b0e3e9f-7ed0-83ec-b72e-d904baf44f60` it should copy `~/Documents/chatgpt/'Read Aloud for ai chat viewer.md'` to the clipboard.
+
+<!-- codex resume 01a230ca-05af-7642-9b58-764d32c0245a -->
+
 ## ChatGPT Plugins and timestamps, 18 Nov 2026
 
 <!--

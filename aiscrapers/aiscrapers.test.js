@@ -1,6 +1,32 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { loadFrom } from "../common/testutils.js";
 
+describe("Copy ChatGPT/Claude Backup Path", () => {
+  const chat = "6b0e3e9f-7ed0-83ec-b72e-d904baf44f60";
+  const org = "11111111-2222-3333-4444-555555555555";
+
+  it.each([
+    [`https://chatgpt.com/c/${chat}`, "Read Aloud for ai-chat-viewer", "", "~/Documents/chatgpt/'Read Aloud for ai chat viewer.md'"],
+    [`https://chatgpt.com/g/project/c/${chat}?model=auto`, "東京", "", `~/Documents/chatgpt/'${chat}.md'`],
+    [`https://claude.ai/chat/${chat}`, "A title that can change", `lastActiveOrg=${org}`, `~/Documents/claude/'${chat} [${org}].md'`],
+  ])("copies the backup path for %s", async (url, title, cookie, expected) => {
+    const { page, window, document } = await loadFrom(import.meta.dirname);
+    const link = document.querySelector('[data-scraper="backup-path"]');
+    expect(link.textContent.trim()).toBe("Copy ChatGPT/Claude Backup Path");
+    expect(link.href).toMatch(/^javascript:/);
+    const run = decodeURIComponent(link.href.slice("javascript:".length));
+    page.url = url;
+    document.title = title;
+    if (cookie) document.cookie = cookie;
+    const writeText = vi.spyOn(window.navigator.clipboard, "writeText").mockResolvedValue(undefined);
+
+    await page.evaluate(run);
+
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+    writeText.mockRestore();
+  });
+});
+
 describe("geminiscraper table handling", () => {
   let window;
   let document;

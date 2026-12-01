@@ -27,6 +27,11 @@ const scrapers = {
     scriptPath: "chatgpt-sidebar-scraper.js",
     call: "chatgptSidebarScraper.scrape();",
   },
+  "backup-path": {
+    label: "Copy ChatGPT/Claude Backup Path",
+    scriptPath: "backup-path.js",
+    call: "",
+  },
 };
 
 const setLoading = (isLoading) => {

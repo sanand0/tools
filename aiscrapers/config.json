@@ -11,6 +11,9 @@
     },
     "chatgpt-sidebar": {
       "scriptPath": "chatgpt-sidebar-scraper.js"
+    },
+    "backup-path": {
+      "scriptPath": "backup-path.js"
     }
   }
 }
