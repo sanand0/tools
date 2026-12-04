@@ -1,5 +1,47 @@
 # Prompts
 
+## Record bookmarklet, 04 Dec 2026
+
+<!--
+cd ~/code/tools/
+claude --model opus --effort high
+-->
+
+Add a bookmarklet under `meetcaptions/` that lets me save the current video being played in a file.
+I'll click this bookmarklet on Google Meet or Microsoft Teams or any similar video conferencing app.
+It should let me pick a local folder and save the stream as a video I'm seeing (with audio) in that folder.
+Use the latest / modern web features to simplify the implementation.
+Feel free to test by creating a new meeting on meet.google.com or teams.cloud.microsoft. FYI, I've created two meetings with just me in them and they're on localhost:9222 (CDP) and you can use those to test.
+The bookmarklet should add a move-able control on the screen that lets me start / pause / stop the recording. I should be able to pick the folder to save in. Think about what other controls will be important without crowding or complicating it, and design intuitively and unobtrusively.
+Default the file name convention to `gmeet-yyyy-mm-dd-hh-mm-ss.ext` or `teams-yyyy-mm-dd-hh-mm-ss.ext`.
+If the browser crashes, the video should still be playable as much as possible. Pick a suitable format. To the extent possible, compress the video without using much system resources. I'm OK with average quality.
+
+--- <!-- steering -->
+
+Make sure the mic and speaker are captured on separate tracks. Allow me the option of disabling the mic and speaker independently, e.g. to capture only the mic, or the speaker, or both or neither.
+
+---
+
+This records my ENTIRE tab. I want to record just the portion that's streamed inside the box that shows the video - and ideally by capturing the video stream coming in. Is that possible? How would we go about that?
+
+---
+
+OK, let's implement Option B. I've opened Meet and Teams links for you to test. There are 4 tabs, 2 Meet, 2 Teams, which I've joined from each other, so you can test out. Go ahead and implement.
+
+--- <!-- steering -->
+
+FYI: I muted Meet to avoid echo. Teams doesn't seem to be echoing.
+
+--- <!-- steering -->
+
+FYI: Muted Teams as well, since I'm watching a movie
+
+---
+
+The audio is choppy. It feels like there are little blips at the joints of the parts. Check the audio part out and see if that can be fixed.
+
+<!-- claude --resume b4842e31-4c45-41b8-8b27-95dac16d3444 -->
+
 ## Enable captions first, 09 Nov 2026
 
 <!--

@@ -17,6 +17,10 @@ const providers = {
     file: "meetcaptions.js",
     call: "meetcaptions.teams.scrape();",
   },
+  record: {
+    label: "Meeting recorder",
+    file: "meetrecord.js",
+  },
   "meet-mp4": {
     label: "Google Meet MP4 background",
     file: "meetbackground.js",

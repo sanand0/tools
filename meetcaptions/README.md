@@ -1,6 +1,6 @@
 # Meeting Captions
 
-Bookmarklets to enable and record Google Meet or Teams captions as Markdown and upload MP4 video backgrounds to Google Meet.
+Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting video as MP4, and upload MP4 video backgrounds to Google Meet.
 
 ## Usage
 
@@ -25,6 +25,41 @@ After an update, replace your saved captions bookmarklets from the tool page to 
 4. Select an MP4 file. Processing may take a few seconds; once uploaded, it appears among your personal backgrounds.
 
 This uses an **unofficial** Meet file-picker workaround tested in October 2026. It changes the upload filter in the current page only; it does not convert the video or guarantee compatibility after future Meet updates. Run it again if Meet replaces the picker.
+
+## Meeting video
+
+1. Drag the **Record Meeting** button from the tool page to your bookmarks bar.
+2. In a Google Meet, Teams or other meeting tab (Chrome or Edge on a desktop), click the bookmarklet. A small movable bar appears at the top. Drag it by its empty space or the dotted grip. It remembers its position on each site.
+3. Click **Record**. The meeting's video boxes get blue outlines, each labelled with the person and the quality the meeting is sending (e.g. `Priya · 640×360`). Your own camera is dimmed and marked **You**. Click the box to record. Press **Esc** or click outside the boxes to cancel, or click **Whole tab** in the hint to record the entire tab. Pages with no meeting video go straight to the whole tab.
+4. The first time, pick a folder (click the folder button to change it later).
+5. While recording, a red frame on screen shows which box is recorded (the frame isn't in the video). The bar shows the elapsed time, the source and its current size, the file size and two level meters: meeting audio and your mic. **Pause** / **Resume** and **Stop** are beside them. Stop saves `gmeet-yyyy-mm-dd-hh-mm-ss.mp4`, or `teams-…`, `zoom-…`, `webex-…`, or the site's name for other apps.
+
+Recording a box:
+
+- **Picture**: the incoming video itself, not the screen. It has no buttons, labels, captions or overlays, and is uncropped: Meet crops video to fit its tiles, but the recording keeps the full frame. Windows on top of the meeting don't appear in it. (Meet or Teams may lower or pause incoming video while their tab is hidden; this is untested.)
+- **It follows the box, not the person.** When the meeting puts someone else (or a screen share) in that box, the recording switches with it. A small grid tile may be reshuffled as people talk, so pick the main box to follow the active speaker.
+- **Quality** is what the meeting sends for that box's size: a small tile may get 320×180, a large one 640×360 or more. Make the box bigger, pin or spotlight the person for sharper video.
+- **Camera off**: while the box has no video, the recording shows a card with the person's name and "Camera off".
+- **Sound**: Meet plays everyone's audio through the page, so it is recorded with no prompt. Teams keeps its sound out of the page, so Record asks you to share the tab with **Also share tab audio** on, just for the sound. Cancel that and the bar warns that you're recording without the meeting's sound.
+
+Recording the whole tab:
+
+- **Picture**: the tab as you see it. The bar itself is left out where Element Capture is available (Chrome/Edge 132+). You're asked to share **this tab**; keep **Also share tab audio** on. Clicking the browser's **Stop sharing** stops and saves the recording.
+
+Both:
+
+- **Size**: every recording is 1280×720 at up to 15 fps. Sources of other sizes, a resized window, or a change in the meeting's video quality are letterboxed, never breaking the file.
+- **Your mic** is mixed in with the meeting audio (mono). It follows the meeting's mute button in Meet and Teams, so it records only what the meeting hears. The mic button turns amber while you're muted. Click it to leave your mic out entirely (remembered per site).
+- **Format**: MP4 (H.264 video at 600 kbps, Opus audio at 48 kbps), about 4–5 MB a minute or ~300 MB an hour. H.264 uses the hardware encoder where one exists and is the cheapest software encoder otherwise. The file plays in browsers, VLC and most players. Apple's QuickTime may not play Opus. Chrome stamps audio packets with uneven lengths, which VLC clips into choppy sound, so the recorder restates each packet's true length as it writes.
+
+If something goes wrong:
+
+- The recording is written as it happens: 30-second parts in a `gmeet-….parts` folder, each a playable MP4. **Stop** joins them into one file and removes the folder.
+- Closing or reloading the tab asks for confirmation. If you leave anyway, the current part is saved too. After a crash, at most the last ~30 seconds are lost.
+- Next time you open the bookmarklet on that site, or choose that folder, it offers **Recover** to join the leftover parts. Until then, each part already plays on its own.
+- If the meeting's sound or your mic isn't available, the bar says so and that meter is striped.
+
+The folder is remembered per site. If Chrome offers **Allow on every visit**, later recordings start without asking again.
 
 ## Output format
 
