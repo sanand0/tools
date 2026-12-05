@@ -3,21 +3,13 @@
   const nodeTypes = root.Node || { TEXT_NODE: 3, ELEMENT_NODE: 1 };
   const roleLabels = { user: "User", assistant: "ChatGPT" };
 
-  function formatLocalIso(date) {
-    const pad = (value) => String(value).padStart(2, "0");
-    const offsetMinutes = -date.getTimezoneOffset();
-    const sign = offsetMinutes >= 0 ? "+" : "-";
-    const offset = Math.abs(offsetMinutes);
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${pad(Math.floor(offset / 60))}:${pad(offset % 60)}`;
-  }
-
   const yamlEscape = (value) =>
     String(value ?? "")
       .replace(/\\/g, "\\\\")
       .replace(/"/g, '\\"')
       .replace(/\r?\n/g, " ");
 
-  function conversationMetadata(doc = root.document, date = new Date()) {
+  function conversationMetadata(doc = root.document) {
     const cleanTitle = (value) =>
       cleanText(value).replace(/\s+-\s+ChatGPT$/i, "");
     const candidates = [
@@ -32,10 +24,11 @@
         (value) =>
           value && !/^(?:ChatGPT|ChatGPT Conversation|New chat)$/i.test(value),
       );
+    const path = doc.location?.pathname.match(/^\/c\/[^/]+/)?.[0];
     return {
       title: title || "ChatGPT Conversation",
-      date: formatLocalIso(date),
-      source: doc.location?.href || "",
+      date: null,
+      source: path && doc.location.hostname === "chatgpt.com" ? `https://chatgpt.com${path}` : doc.location?.href || "",
     };
   }
 
@@ -43,7 +36,7 @@
     if (value == null || value === "") return undefined;
     const numeric = Number(value);
     const date = new Date(
-      Number.isFinite(numeric) ? numeric * (numeric < 1e12 ? 1000 : 1) : value,
+      Number.isFinite(numeric) ? numeric * (Math.abs(numeric) < 1e12 ? 1000 : 1) : value,
     );
     return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
   };
@@ -94,7 +87,7 @@
     const rows = Array.from(node.querySelectorAll("tr")).map((row) =>
       Array.from(row.children)
         .filter((child) => ["td", "th"].includes(child.tagName?.toLowerCase()))
-        .map((cell) => parseChildren(cell).replace(/\s+/g, " ").trim()),
+        .map((cell) => parseChildren(cell).replace(/\s+/g, " ").trim().replace(/(?<!\\)\|/g, "\\|")),
     );
     if (!rows.length) return "";
     const columnCount = Math.max(...rows.map((row) => row.length), 0);
@@ -127,7 +120,29 @@
     return `[${parseChildren(node).trim() || href}](${href})`;
   }
 
+  // Use the archive converter's outer block names, never the live widget attributes.
+  const richBlockNames = new Set("box card row col column stack grid grid-item flow flow-item list chart carousel carousel-item carousel-media-item popover pressable radio-group".split(" "));
+
+  function richBlockName(node) {
+    if (node.dataset?.markdownCopy === "code-block") return "code-block";
+    if (node.dataset?.testid === "writing-block-container") return "writing-block";
+    if (node.dataset?.aiscraperBlock === "chart") return "chart";
+    const name = node.dataset?.dComponent;
+    return richBlockNames.has(name) && !node.hasAttribute("data-d-inline") && node.getAttribute("role") !== "link" ? name : "";
+  }
+
   function parseNode(node) {
+    const content = renderNode(node);
+    if (node.nodeType !== nodeTypes.ELEMENT_NODE || !content.trim() || !node.closest("[data-aiscraper-rich-root]")) return content;
+    const name = richBlockName(node);
+    if (!name) return content;
+    for (let parent = node.parentElement; parent && !parent.hasAttribute("data-aiscraper-rich-root"); parent = parent.parentElement) {
+      if (richBlockName(parent)) return content;
+    }
+    return `\n<${name} data-markdown>\n\n${content.trim()}\n\n</${name}>\n\n`;
+  }
+
+  function renderNode(node) {
     if (node.nodeType === nodeTypes.TEXT_NODE) return textNodeMarkdown(node);
     if (node.nodeType !== nodeTypes.ELEMENT_NODE || isHidden(node)) return "";
     if (node.dataset?.aiscraperMarkdown)
@@ -144,6 +159,10 @@
     if (node.dataset?.markdownCopy === "code-block") {
       const { code, language } = codeBlock(node);
       return fenceCode(code, language);
+    }
+    if (node.dataset?.testid === "writing-block-container") {
+      const body = node.querySelector('[contenteditable="true"]') || node;
+      return parseChildren(body).replace(/^(#{1,2}) (User|Assistant|ChatGPT|Claude|Gemini|Codex|System|Tool|human|assistant)[ \t]*$/gm, "\\$1 $2");
     }
     if (component === "divider") return "\n---\n\n";
     if (component === "button")
@@ -242,13 +261,9 @@
       return `*${parseChildren(node)}*`;
     if (tag === "strong" || tag === "b") return `**${parseChildren(node)}**`;
     if (tag === "em" || tag === "i") return `*${parseChildren(node)}*`;
+    if (["s", "del", "strike"].includes(tag)) return `~~${parseChildren(node)}~~`;
     if (tag === "a") return parseLink(node);
-    if (
-      /^h[1-6]$/.test(tag) &&
-      component === "title" &&
-      node.closest('[data-d-component="card"]') &&
-      node.previousElementSibling?.tagName === "P"
-    )
+    if (/^h[1-6]$/.test(tag) && component === "title")
       return `**${parseChildren(node).trim()}**\n\n`;
     if (/^h[1-6]$/.test(tag))
       return `${"#".repeat(Number(tag[1]))} ${parseChildren(node).trim()}\n\n`;
@@ -495,6 +510,7 @@
       }
       if (isBlockTag(child.tagName.toLowerCase())) {
         output = output.replace(/[ \t]+$/g, "");
+        if (chunk.startsWith("\n")) return output ? `${output.trimEnd()}\n\n${chunk.trimStart()}` : chunk;
         if (output && !output.endsWith("\n")) output += "\n\n";
       }
       if (chunk.startsWith("* [")) output = output.replace(/[ \t]+$/g, "");
@@ -681,6 +697,7 @@
         ? message.querySelector(".markdown") || message
         : message;
     const clone = content.cloneNode(true);
+    if (role === "assistant") clone.dataset.aiscraperRichRoot = "";
     // Resolve only this trigger's associated preview; never click links/actions or
     // infer a source URL from its favicon domain. Immutable IDs retain references
     // across virtualized remounts; labels guard against recycled controls.
@@ -710,6 +727,7 @@
         const markdown = `Chart: ${label}\n${summary.length ? summary.map((line) => `* ${line}`).join("\n") : "Chart data not exposed in the DOM."}${caption ? `\n${caption}` : ""}`;
         const replacement = clone.ownerDocument.createElement("div");
         replacement.dataset.aiscraperMarkdown = markdown;
+        replacement.dataset.aiscraperBlock = "chart";
         replacement.dataset.aiscraperPart = JSON.stringify({
           type: "chart",
           label,
@@ -926,14 +944,14 @@
     messages,
     metadata = conversationMetadata(root.document),
   ) {
-    const frontmatter = `---\ntitle: "${yamlEscape(metadata.title)}"\ndate: ${metadata.date}\nsource: "${yamlEscape(metadata.source)}"\n---`;
+    const frontmatter = `---\ntitle: "${yamlEscape(metadata.title)}"\n${metadata.date ? `date: ${metadata.date}\n` : ""}source: "${yamlEscape(metadata.source)}"\n---\n\n`;
     const transcript = messages
       .map(
         ({ role, content, timestamp }) =>
           `# ${roleLabels[role]}\n\n${timestamp ? `_${timestamp}_\n\n` : ""}${content}`,
       )
       .join("\n\n");
-    return `${frontmatter}\n\n${transcript}\n`;
+    return frontmatter + (transcript ? `${transcript}\n` : "");
   }
 
   function messagesToPrompts(
@@ -1049,8 +1067,8 @@
     const visibleIds = visible.map(({ id }) => id);
     visible.forEach((message) => {
       const timestamp =
-        message.timestamp ||
         state.timestampsById.get(message.id) ||
+        message.timestamp ||
         state.messagesById.get(message.id)?.timestamp;
       state.messagesById.set(message.id, {
         ...message,
@@ -1068,10 +1086,10 @@
     return state.messages;
   }
 
-  async function fetchMessageTimestamps(doc = root.document) {
+  async function fetchConversationData(doc) {
     const conversationId = doc.location?.pathname?.match(/\/c\/([^/?#]+)/)?.[1];
     const fetchFn = doc.defaultView?.fetch?.bind(doc.defaultView);
-    if (!conversationId || !fetchFn) return new Map();
+    if (!conversationId || !fetchFn) return {};
     const paths = [
       `/backend-api/conversations/${conversationId}?include_has_versions=true&num_turns=1000`,
       `/backend-api/conversation/${conversationId}`,
@@ -1081,19 +1099,70 @@
         const response = await fetchFn(path, { credentials: "same-origin" });
         if (!response.ok) continue;
         const data = await response.json();
-        const mapping =
-          data?.mapping || data?.conversation?.mapping || data?.data?.mapping;
-        const timestamps = new Map();
-        Object.values(mapping || {}).forEach(({ message }) => {
-          const timestamp = normalizeTimestamp(message?.create_time);
-          if (message?.id && timestamp) timestamps.set(message.id, timestamp);
-        });
-        if (timestamps.size) return timestamps;
+        const conversation = data?.conversation ?? data?.data ?? data;
+        if (conversation?.mapping || Array.isArray(conversation?.messages)) return conversation;
       } catch {
         // Timestamp enrichment is optional; DOM extraction remains usable.
       }
     }
-    return new Map();
+    return {};
+  }
+
+  const nativeMessages = ({ mapping, messages }) =>
+    Array.isArray(messages) ? messages : Object.values(mapping || {}).map((node) => node?.message);
+
+  function timestampsFor(conversation) {
+    const timestamps = new Map();
+    for (const message of nativeMessages(conversation)) {
+      const timestamp = normalizeTimestamp(message?.create_time);
+      if (message?.id && timestamp) timestamps.set(message.id, timestamp);
+    }
+    return timestamps;
+  }
+
+  async function fetchMessageTimestamps(doc = root.document) {
+    return timestampsFor(await fetchConversationData(doc));
+  }
+
+  function nativeCitations(text, references = []) {
+    const cited = references.filter(({ items }) => items?.some(({ url }) => url));
+    let index = 0;
+    return text.replace(/\uE200cite\uE202[^\uE201]+\uE201/g, (marker) => {
+      const urls = (cited[index++]?.items || []).flatMap(({ attribution, title, url }) => {
+        try {
+          const target = new URL(url);
+          if (!["https:", "http:"].includes(target.protocol)) return [];
+          target.searchParams.delete("utm_source");
+          return [`[${attribution || title || "source"}](${target})`];
+        } catch {
+          return [];
+        }
+      });
+      return [...new Set(urls)].join(", ") || marker;
+    });
+  }
+
+  function markdownMessages(messages, conversation) {
+    const byId = new Map(nativeMessages(conversation).filter((message) => message?.id).map((message) => [message.id, message]));
+    return messages.map((message) => {
+      const native = byId.get(message.id);
+      // Keep rendered widgets, plugin names, attachments and incomplete or local activity.
+      if (message.parts || message.idSource || /^(?:\* Attachment:|<details>|<[a-z-]+ data-markdown>)/m.test(message.content) ||
+          native?.author?.role !== message.role || native.status === "in_progress" ||
+          native.metadata?.is_visually_hidden_from_conversation || native.metadata?.attachments?.length ||
+          (native.channel && native.channel !== "final") || (native.recipient && native.recipient !== "all")) return message;
+      const parts = native.content?.parts;
+      if (native.content?.content_type !== "text" || !Array.isArray(parts) || parts.some((part) => typeof part !== "string")) return message;
+      const content = parts.map((part) => nativeCitations(part, native.metadata?.content_references)).join("\n").trim();
+      if (!content || /[\uE200-\uE2FF]|(?:plugin|app):\/\/|\]\(\/plugins\//.test(content) ||
+          (message.role === "assistant" && /\{@(?:body|module)\b|<(?:WritingBlock|CodeBlock|Chart|AppBlock|MapWidgetV2)\b/.test(content))) return message;
+      return { ...message, content };
+    });
+  }
+
+  function applyConversationDate(metadata, conversation) {
+    const date = normalizeTimestamp(conversation.update_time ?? conversation.create_time);
+    if (date) metadata.date = date;
   }
 
   function mountCopyControls(doc, onCopy) {
@@ -1170,7 +1239,15 @@
     win = root,
     nav = root.navigator,
   ) {
-    const markdown = extractConversation(doc);
+    const conversation = await fetchConversationData(doc);
+    const metadata = conversationMetadata(doc);
+    applyConversationDate(metadata, conversation);
+    const timestamps = timestampsFor(conversation);
+    const messages = extractMessages(doc).map((message) => ({
+      ...message,
+      timestamp: timestamps.get(message.id) ?? message.timestamp,
+    }));
+    const markdown = messagesToMarkdown(markdownMessages(messages, conversation), metadata);
     if (!(await copyText(markdown, doc, nav)))
       (win?.alert ?? console.warn)("Failed to copy ChatGPT conversation.");
     return markdown;
@@ -1189,6 +1266,7 @@
       clearIntervalFn(previousState.captureTimer);
     if (previousState) previousState.active = false;
     state.active = true;
+    let conversation = {};
     const stop = () => {
       clearIntervalFn(state.captureTimer);
       state.captureTimer = null;
@@ -1197,12 +1275,13 @@
     const controls = mountCopyControls(doc, async (format) => {
       await state.timestampsPromise;
       captureMessages(doc, state);
+      const messages = format === "json" ? state.messages : markdownMessages(state.messages, conversation);
       const payload =
         format === "markdown"
-          ? messagesToMarkdown(state.messages, state.metadata)
+          ? messagesToMarkdown(messages, state.metadata)
           : format === "prompts"
-            ? messagesToPrompts(state.messages, state.metadata)
-            : JSON.stringify(state.messages, null, 2);
+            ? messagesToPrompts(messages, state.metadata)
+            : JSON.stringify(messages, null, 2);
       const copied = await copyText(payload, doc, nav);
       if (!copied)
         (win?.alert ?? console.warn)("Failed to copy ChatGPT conversation.");
@@ -1222,8 +1301,11 @@
       );
     };
     update();
-    state.timestampsPromise = fetchMessageTimestamps(doc).then((timestamps) => {
+    state.timestampsPromise = fetchConversationData(doc).then((data) => {
+      conversation = data;
+      const timestamps = timestampsFor(data);
       if (!state.active) return timestamps;
+      applyConversationDate(state.metadata, data);
       state.timestampsById = timestamps;
       update();
       return timestamps;

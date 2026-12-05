@@ -1,8 +1,10 @@
 # AI Conversation Scrapers
 
-Bookmarklets for exporting AI conversations and ChatGPT sidebar links, and copying local ChatGPT and Claude backup paths.
+Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, and copying local backup paths.
 
 ChatGPT and Claude prompt exports include timestamps when available. ChatGPT plugin mentions appear as @Plugin Name.
+
+ChatGPT and Claude use the conversation's update time in Markdown frontmatter when the site provides it. They preserve native Markdown for supported messages matched by ID and fall back to the rendered transcript. Scroll through older turns to include them. Archive-only metadata and assets can differ from the clipboard export.
 
 ## Bookmarklets
 

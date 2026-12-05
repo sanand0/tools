@@ -2,16 +2,6 @@
   const $ = (selector, el = root.document) => el.querySelector(selector);
   const nodeTypes = root.Node || { TEXT_NODE: 3, ELEMENT_NODE: 1 };
 
-  function formatLocalIso(date) {
-    const pad = (value) => String(value).padStart(2, "0");
-    const offsetMinutes = -date.getTimezoneOffset();
-    const sign = offsetMinutes >= 0 ? "+" : "-";
-    const absOffset = Math.abs(offsetMinutes);
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(
-      date.getMinutes(),
-    )}:${pad(date.getSeconds())}${sign}${pad(Math.floor(absOffset / 60))}:${pad(absOffset % 60)}`;
-  }
-
   function yamlEscape(value) {
     return String(value ?? "")
       .replace(/\\/g, "\\\\")
@@ -32,15 +22,18 @@
     /^(p|div|section|article|ul|ol|li|table|thead|tbody|tr|blockquote|pre|hr|h[1-6])$/.test(tag);
 
   function fenceCode(code, language = "") {
-    const fence = code.includes("```") ? "````" : "```";
-    return `\n${fence}${language}\n${code.replace(/\n+$/g, "")}\n${fence}\n\n`;
+    const fence = "`".repeat(Math.max(3, ...Array.from(code.matchAll(/`+/g), ([ticks]) => ticks.length + 1)));
+    return `${fence}${language.toLowerCase()}\n${code.replace(/\n+$/g, "")}\n${fence}`;
   }
+
+  const details = (summary, body) =>
+    `<details>\n<summary>${cleanText(summary).replace(/[&<>]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char])}</summary>\n\n${body.trim()}\n\n</details>`;
 
   function parseTable(node) {
     const rows = Array.from(node.querySelectorAll("tr")).map((row) =>
       Array.from(row.children)
         .filter((child) => ["td", "th"].includes(child.tagName?.toLowerCase()))
-        .map((cell) => parseChildren(cell).replace(/\s+/g, " ").trim()),
+        .map((cell) => parseChildren(cell).replace(/\s+/g, " ").trim().replace(/(?<!\\)\|/g, "\\|")),
     );
     if (!rows.length) return "";
     const columnCount = Math.max(...rows.map((row) => row.length), 0);
@@ -56,8 +49,9 @@
   function parseListItem(node) {
     const parent = node.parentElement;
     const marker =
-      parent?.tagName?.toLowerCase() === "ol" ? `${Array.from(parent.children).indexOf(node) + 1}. ` : "* ";
-    return `${marker}${parseChildren(node).trim()}\n`;
+      parent?.tagName?.toLowerCase() === "ol"
+        ? `${Number(parent.getAttribute("start") || 1) + Array.from(parent.children).indexOf(node)}. ` : "* ";
+    return `${marker}${parseChildren(node).trim().replace(/\n/g, "\n" + " ".repeat(marker.length))}\n`;
   }
 
   function parseLink(node) {
@@ -85,7 +79,11 @@
     if (tag === "script" || tag === "style" || tag === "svg") return "";
     if (tag === "br") return "\n";
     if (tag === "hr") return "\n---\n\n";
-    if (tag === "pre") return fenceCode(node.innerText || node.textContent || "");
+    if (tag === "pre") {
+      const code = node.querySelector("code") || node;
+      const language = code.className?.match?.(/(?:^|\s)language-([\w+#.-]+)/)?.[1] || "";
+      return `${fenceCode(code.textContent || "", language)}\n\n`;
+    }
     if (tag === "code") {
       if (node.closest("pre")) return node.textContent || "";
       return `\`${(node.textContent || "").replace(/\s+/g, " ").trim()}\``;
@@ -93,6 +91,7 @@
     if (tag === "table") return parseTable(node);
     if (tag === "strong" || tag === "b") return `**${parseChildren(node)}**`;
     if (tag === "em" || tag === "i") return `*${parseChildren(node)}*`;
+    if (["s", "del", "strike"].includes(tag)) return `~~${parseChildren(node)}~~`;
     if (tag === "a") {
       return parseLink(node);
     }
@@ -115,7 +114,7 @@
       let chunk = parseNode(child);
       if (!chunk) return output;
       if (child.nodeType === nodeTypes.TEXT_NODE) {
-        chunk = chunk.replace(/\s+/g, " ");
+        if (!child.parentElement?.closest(".whitespace-pre-wrap")) chunk = chunk.replace(/\s+/g, " ");
         if (!chunk.trim()) return output.endsWith(" ") || output.endsWith("\n") ? output : `${output} `;
       }
       if (child.nodeType === nodeTypes.ELEMENT_NODE && isBlockTag(child.tagName.toLowerCase())) {
@@ -228,7 +227,7 @@
 
   const compactToolPayload = (text) =>
     String(text || "")
-      .replace(/\b(Copy|Result)\b\s*/g, "")
+      .replace(/^(?:Copy|Result)\s*$/gm, "")
       .replace(/^\s+|\s+$/g, "")
       .replace(/^\{\s+("[^"]+":|[A-Za-z_$][\w$]*:)/, "{\n  $1")
       .replace(/\s+\}$/g, "\n}")
@@ -247,9 +246,9 @@
       lines.slice(requestIndex + 1, responseIndex === -1 ? undefined : responseIndex).join("\n"),
     );
     const response = responseIndex === -1 ? "" : compactToolPayload(lines.slice(responseIndex + 1).join("\n"));
-    return `<details>\n<summary>Called tool: ${label}</summary>\n\nRequest\n\n\`\`\`\n${request}\n\`\`\`\n${
-      response ? `\nResponse\n\n\`\`\`\n${response}\n\`\`\`\n` : ""
-    }\n</details>`;
+    return details(`Called tool: ${label}`, `Request\n\n${fenceCode(request)}${
+      response ? `\n\nResponse\n\n${fenceCode(response)}` : ""
+    }`);
   }
 
   function topLevelToolBlocks(responseNode) {
@@ -288,9 +287,8 @@
 
     let output = "";
     thoughts.forEach((thought) => {
-      output += `<details>\n<summary>${thought.summary || "Thinking"}</summary>\n\n`;
-      if (thought.markdown) output += `> ${thought.markdown.replace(/\n/g, "\n> ")}\n\n`;
-      output += "</details>\n\n";
+      const body = thought.markdown ? `> ${thought.markdown.replace(/\n/g, "\n> ")}` : "";
+      output += `${details(thought.summary || "Thinking", body)}\n\n`;
     });
     if (toolMarkdowns.length) output += `${toolMarkdowns.join("\n\n")}\n\n`;
 
@@ -299,22 +297,27 @@
     return output.trim();
   }
 
-  function extractConversation(doc = root.document, rows = null) {
+  function conversationMetadata(doc, conversation = {}) {
     const title =
       cleanTitle($('[data-testid="chat-title-button"]', doc)?.textContent) ||
       cleanTitle($('[data-testid="page-header"]', doc)?.textContent) ||
-      cleanTitle(root.title || doc.title) ||
+      cleanTitle(doc.title) ||
+      conversation.name ||
       "Claude Conversation";
-    const date = formatLocalIso(new Date());
-    const source = doc.location?.href || "";
-    let mdOutput = `---\ntitle: "${yamlEscape(title)}"\ndate: ${date}\nsource: "${yamlEscape(source)}"\n---\n\n`;
+    const time = Date.parse(conversation.updated_at ?? conversation.created_at);
+    const path = doc.location?.pathname.match(/^\/chat\/[^/]+/)?.[0];
+    const source = path && doc.location.hostname === "claude.ai" ? `https://claude.ai${path}` : doc.location?.href || "";
+    return { title, date: Number.isFinite(time) ? new Date(time).toISOString() : null, source };
+  }
 
-    getTurns(doc, rows).forEach((turn) => {
-      const content = turn.role === "Claude" ? extractResponse(turn.node) : parseChildren(turn.node).trim();
-      if (content) mdOutput += `## ${turn.role}\n\n${content}\n\n---\n\n`;
-    });
+  function messagesToMarkdown(messages, { title, date, source }) {
+    const frontmatter = `---\ntitle: "${yamlEscape(title)}"\n${date ? `date: ${date}\n` : ""}source: "${yamlEscape(source)}"\n---\n\n`;
+    return frontmatter + messages.map(({ role, content }) =>
+      `## ${role === "user" ? "User" : "Claude"}\n\n${content}\n\n---\n\n`).join("");
+  }
 
-    return mdOutput;
+  function extractConversation(doc = root.document, rows = null) {
+    return messagesToMarkdown(extractMessages(doc, rows), conversationMetadata(doc));
   }
 
   const shouldClick = (button) => {
@@ -346,17 +349,90 @@
     return row.dataset.index ?? row.querySelector('[role="article"]')?.getAttribute("aria-posinset") ?? `row-${index}`;
   }
 
-  function extractMessages(doc = root.document, rows = null, timestamps = null) {
+  const toolPayload = (value) => typeof value === "string" ? value : JSON.stringify(value, null, 2);
+
+  function toolResultText(result) {
+    return (result.content || []).map((item) => {
+      const value = item.text ?? item;
+      if (typeof value !== "string") return toolPayload(value);
+      try {
+        return toolPayload(JSON.parse(value));
+      } catch {
+        return value;
+      }
+    }).filter(Boolean).join("\n\n") || toolPayload(result.structured_content ?? result.message) || "";
+  }
+
+  function nativeMarkdown(message) {
+    const parts = Array.isArray(message.content) && message.content.length ? message.content : [{ type: "text", text: message.text }];
+    const chunks = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      switch (part?.type) {
+        case "text": {
+          const markdown = part.text || "";
+          const urls = new Set((part.citations || []).map((cite) => cite.details?.url || cite.url));
+          const sources = [...urls].filter((url) => /^https?:\/\/[^\s<>]+$/.test(url) && !markdown.includes(url));
+          chunks.push(markdown, sources.map((url) => `- <${url}>`).join("\n"));
+          break;
+        }
+        case "thinking": {
+          const [summary = "Thinking", ...rest] = (part.summaries || []).map((item) => item.summary).filter(Boolean);
+          const body = (part.thinking || rest.join("\n\n")).trim();
+          if (body || summary !== "Thinking") chunks.push(details(summary, body ? `> ${body.replace(/\n/g, "\n> ")}` : ""));
+          break;
+        }
+        case "tool_use":
+        case "tool_result": {
+          const next = parts[i + 1];
+          const paired = part.type === "tool_use" && next?.type === "tool_result" &&
+            (!part.id || !next.tool_use_id || next.tool_use_id === part.id);
+          const result = paired ? next : part.type === "tool_result" ? part : null;
+          const body = [];
+          if (part.type === "tool_use") body.push("Request", fenceCode(toolPayload(part.input ?? part.message) || ""));
+          const response = result && toolResultText(result);
+          if (response) body.push("Response", fenceCode(response));
+          if (body.length) chunks.push(details(`Called tool: ${part.tool_display_name || part.name || "Tool"}`, body.join("\n\n")));
+          if (paired) i++;
+          break;
+        }
+        case "voice_note":
+          chunks.push(`Voice note${part.title ? `: ${part.title}` : ""}\n\n${part.text || ""}`);
+          break;
+        case "document":
+          chunks.push(`Document: ${part.title || part.file_uuid || "Untitled"}`);
+          break;
+        default:
+          return ""; // Keep the rendered message when the native block shape is unfamiliar.
+      }
+    }
+    for (const file of message.attachments || []) {
+      const label = [file.file_name, file.file_type && `(${file.file_type})`, file.file_size && `${file.file_size} bytes`].filter(Boolean).join(" ");
+      if (label) chunks.push(`* Attachment: ${label}`);
+      if (file.extracted_content) chunks.push(file.extracted_content);
+    }
+    const files = [message.files, message.files_v2, message.sync_sources, message.attachedFolders].flatMap((group) =>
+      (group || []).map((file) => file.file_name || file.name || file.displayName || file.file_uuid || (typeof file === "string" ? file : "")),
+    ).filter(Boolean);
+    if (files.length) chunks.push(`Files: ${[...new Set(files)].join(", ")}`);
+    return chunks.map((chunk) => chunk?.trim()).filter(Boolean).join("\n\n");
+  }
+
+  function extractMessages(doc = root.document, rows = null, nativeById = null) {
     return getTurns(doc, rows).flatMap((turn, index) => {
-      const content = turn.role === "Claude" ? extractResponse(turn.node) : parseChildren(turn.node).trim();
-      if (!content) return [];
+      const role = turn.role === "User" ? "user" : "assistant";
       const row = turn.node.closest('[data-testid="transcript-row"]');
-      const uuid = timestamps && turn.node.id.match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)?.[0];
-      const timestamp = uuid && timestamps.get(uuid);
+      const uuid = (turn.node.id || row?.id)?.match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)?.[0];
+      const native = nativeById?.get(uuid);
+      const matched = native?.sender === (role === "user" ? "human" : "assistant") ? native : null;
+      const content = (matched && turn.node.dataset.isStreaming !== "true" && nativeMarkdown(matched)) ||
+        (role === "assistant" ? extractResponse(turn.node) : parseChildren(turn.node).trim());
+      if (!content) return [];
+      const timestamp = matched?.created_at;
       return [
         {
           id: String(transcriptRowId(row || turn.node, index)),
-          role: turn.role === "User" ? "user" : "assistant",
+          role,
           content,
           ...(timestamp && { timestamp }),
         },
@@ -364,25 +440,24 @@
     });
   }
 
-  async function fetchPromptTimestamps(doc) {
+  async function fetchConversationData(doc) {
     const chat = doc.location?.pathname.match(/^\/chat\/([^/]+)\/?$/)?.[1];
     const org = doc.cookie.match(/(?:^|;\s*)lastActiveOrg=([^;]+)/)?.[1];
-    if (!chat || !org) return null;
+    if (!chat || !org) return {};
     try {
       const response = await doc.defaultView.fetch(
         `/api/organizations/${encodeURIComponent(org)}/chat_conversations/${encodeURIComponent(chat)}`,
         { credentials: "same-origin" },
       );
-      if (!response.ok) return null;
-      const { chat_messages } = await response.json();
-      return new Map((chat_messages || [])
-        .filter(({ sender, uuid, created_at }) => sender === "human" && uuid && created_at)
-        .map(({ uuid, created_at }) => [uuid, created_at]));
+      return response.ok ? (await response.json()) || {} : {};
     } catch {
-      // Prompt export remains available if Claude cannot supply timestamps.
-      return null;
+      // The rendered transcript remains available if Claude's API is unavailable.
+      return {};
     }
   }
+
+  const nativeMessages = ({ chat_messages }) =>
+    new Map((Array.isArray(chat_messages) ? chat_messages : []).filter((message) => message?.uuid).map((message) => [message.uuid, message]));
 
   function messagesToPrompts(messages, metadata) {
     const formatter = new Intl.DateTimeFormat("en-SG", {
@@ -412,11 +487,7 @@
 
   function createScraperState(doc = root.document) {
     return {
-      metadata: {
-        title: cleanTitle($("[data-testid='chat-title-button']", doc)?.textContent) || cleanTitle(doc.title) || "Claude Conversation",
-        date: formatLocalIso(new Date()),
-        source: doc.location?.href || "",
-      },
+      metadata: conversationMetadata(doc),
       rowsById: new Map(),
       rowOrder: new Map(),
       rows: [],
@@ -506,7 +577,8 @@
   }
 
   async function copyConversation(doc = root.document, win = root, nav = root.navigator, rows = null) {
-    const markdown = extractConversation(doc, rows);
+    const data = await fetchConversationData(doc);
+    const markdown = messagesToMarkdown(extractMessages(doc, rows, nativeMessages(data)), conversationMetadata(doc, data));
     const ok = await copyText(markdown, doc, nav);
     if (!ok) (win?.alert ?? console.warn)("Failed to copy Claude conversation.");
     return markdown;
@@ -532,12 +604,13 @@
       state.active = false;
     };
     const controls = mountCopyControls(doc, async (format) => {
-      const timestamps = format === "prompts" ? await fetchPromptTimestamps(doc) : null;
+      const data = format === "json" ? {} : await fetchConversationData(doc);
       captureRows(doc, state);
-      state.messages = extractMessages(doc, state.rows.length ? state.rows : null, timestamps);
+      state.messages = extractMessages(doc, state.rows.length ? state.rows : null, nativeMessages(data));
+      state.metadata = conversationMetadata(doc, data);
       const payload =
         format === "markdown"
-          ? extractConversation(doc, state.rows.length ? state.rows : null)
+          ? messagesToMarkdown(state.messages, state.metadata)
           : format === "prompts"
             ? messagesToPrompts(state.messages, state.metadata)
             : JSON.stringify(state.messages, null, 2);

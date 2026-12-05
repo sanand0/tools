@@ -259,6 +259,35 @@ describe("claudescraper conversation extraction", () => {
       `<!-- Virtualized Claude: ${promptsPage.window.location.href} -->\n\n` +
         "First question.\n\n---\n\nSecond question.\n",
     ));
+    const assistantId = "00000000-0000-4000-a000-000000000003";
+    promptsPage.document.querySelector('[data-testid="assistant-message"]').id = `assistant_${assistantId}`;
+    promptsPage.window.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        updated_at: "2026-11-18T03:24:00Z",
+        chat_messages: [
+          { sender: "human", uuid: firstId, created_at: "2026-11-13T08:23:30Z", content: [{ type: "text", text: "First question.\n\n- Use this list marker." }] },
+          {
+            sender: "assistant", uuid: assistantId, content: [
+              { type: "tool_use", id: "tool", name: "search", input: { query: "Result" } },
+              { type: "tool_result", tool_use_id: "tool", content: [{ type: "text", text: "Result contains " + "`".repeat(4) }] },
+              { type: "text", text: "First answer." },
+            ],
+          },
+        ],
+      }),
+    });
+    const tool = '<details>\n<summary>Called tool: search</summary>\n\nRequest\n\n```\n{\n  "query": "Result"\n}\n```\n\nResponse\n\n`````\nResult contains ````\n`````\n\n</details>';
+    promptsPage.document.getElementById("claudescraper-copy-markdown-btn").click();
+    const markdown = `---\ntitle: "Virtualized Claude"\ndate: 2026-11-18T03:24:00.000Z\nsource: "${promptsPage.window.location.href}"\n---\n\n` +
+      `## User\n\nFirst question.\n\n- Use this list marker.\n\n---\n\n## Claude\n\n${tool}\n\nFirst answer.\n\n---\n\n## User\n\nSecond question.\n\n---\n\n`;
+    await vi.waitFor(() => expect(promptWriteText).toHaveBeenLastCalledWith(markdown));
+    promptsPage.document.getElementById("claudescraper-copy-prompts-btn").click();
+    await vi.waitFor(() => expect(promptWriteText).toHaveBeenLastCalledWith(
+      `<!-- Virtualized Claude: ${promptsPage.window.location.href} (Fri 13 Nov 2026, 4:23 PM SGT) -->\n\n` +
+        "First question.\n\n- Use this list marker.\n\n---\n\nSecond question.\n",
+    ));
+    promptsPage.document.getElementById("claudescraper-copy-close-btn").click();
   });
 });
 
@@ -551,7 +580,7 @@ describe("chatgptscraper conversation extraction", () => {
       {
         id: "assistant-a",
         role: "assistant",
-        content: "First answer.\n\n\n```\nconst answer = true;\n```",
+        content: "First answer.\n\n```\nconst answer = true;\n```",
         timestamp: "2026-09-26T08:00:00.000Z",
       },
       {
@@ -602,7 +631,7 @@ describe("chatgptscraper conversation extraction", () => {
     const markdown = window.chatgptscraper.extractConversation(document);
 
     expect(markdown).toMatch(
-      /^---\ntitle: "ChatGPT Fixture"\ndate: .+\nsource: "https:\/\/test\/aiscrapers\/__fixtures__\/chatgpt-basic.html"\n---\n\n# User\n\n_2026-08-27T09:10:11.000Z_\n\n/,
+      /^---\ntitle: "ChatGPT Fixture"\nsource: "https:\/\/test\/aiscrapers\/__fixtures__\/chatgpt-basic.html"\n---\n\n# User\n\n_2026-08-27T09:10:11.000Z_\n\n/,
     );
     expect(markdown).toContain(
       "# User\n\n_2026-08-27T09:10:11.000Z_\n\n* Attachment: browsing-history.tsv(1).xz (File)\n\nGive me a compact table.\n\nKeep **this emphasis** and `this code`.\n\n* First item\n* Second item\n\nInclude code too.",
@@ -623,6 +652,7 @@ describe("chatgptscraper conversation extraction", () => {
     expect(markdown).not.toContain("Pythonbash -lc");
     expect(markdown).not.toContain("Called toolCalled tool");
     expect(markdown).toContain("Before answering, test the framing.");
+    expect(markdown).toContain("<writing-block data-markdown>\n\nBefore answering, test the framing.");
     expect(markdown).toContain(
       "When reframing, write `Reframed question: …` in one concise sentence.",
     );
@@ -975,6 +1005,47 @@ describe("chatgptscraper conversation extraction", () => {
     expect(document.getElementById("chatgptscraper-copy-controls")).not.toBeNull();
     document.getElementById("chatgptscraper-copy-close-btn").click();
     expect(document.getElementById("chatgptscraper-copy-controls")).toBeNull();
+  });
+
+  it("copies native Markdown where matched and keeps outer rich blocks from the rendered DOM", async () => {
+    const { window, document } = await loadFrom(import.meta.dirname, "__fixtures__/chatgpt-current-dom.html");
+    window.history.replaceState(null, "", "/c/parity");
+    document.querySelectorAll('[data-markdown-text-style="assistant-message"]')[1].innerHTML =
+      '<div data-d-component="box" data-d-gap="2"><div data-d-component="card"><h2 data-d-component="title">Ready</h2><p>Now</p></div></div>';
+    const message = (id, role, create_time, text) => ({
+      id, author: { role }, create_time, content: { content_type: "text", parts: [text] },
+    });
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        update_time: 1787821930,
+        messages: [
+          message("user-a", "user", 1787821811, "First question with **emphasis**.\n\n- Preserve this marker."),
+          message("assistant-a", "assistant", 1787821872, "First answer.\n\n```js\nconst answer = true;\n```"),
+          message("user-b", "user", 1787821910, "Second question."),
+          message("assistant-b", "assistant", 1787821930, "<box gap={2}><card><title>Ready</title><text>Now</text></card></box>"),
+          message("other-branch", "assistant", 1787821931, "Must not be copied."),
+        ],
+      }),
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    window.chatgptscraper.scrape(document, window, { clipboard: { writeText } },
+      window.chatgptscraper.createScraperState(document), () => 1, vi.fn());
+    document.getElementById("chatgptscraper-copy-markdown-btn").click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith(
+      `---\ntitle: "Current DOM fixture"\ndate: 2026-08-27T09:12:10.000Z\nsource: "${window.location.href}"\n---\n\n` +
+      "# User\n\n_2026-08-27T09:10:11.000Z_\n\nFirst question with **emphasis**.\n\n- Preserve this marker.\n\n" +
+      "# ChatGPT\n\n_2026-08-27T09:11:12.000Z_\n\nFirst answer.\n\n```js\nconst answer = true;\n```\n\n" +
+      "# User\n\n_2026-08-27T09:11:50.000Z_\n\nSecond question.\n\n" +
+      "# ChatGPT\n\n_2026-08-27T09:12:10.000Z_\n\n<box data-markdown>\n\n**Ready**\n\nNow\n\n</box>\n",
+    ));
+    document.getElementById("chatgptscraper-copy-prompts-btn").click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith(
+      `<!-- Current DOM fixture: ${window.location.href} (Thu 27 Aug 2026, 5:10 PM SGT) -->\n\n` +
+      "First question with **emphasis**.\n\n- Preserve this marker.\n\n--- <!-- Thu 27 Aug 2026, 5:11 PM SGT -->\n\nSecond question.\n",
+    ));
+    expect(window.fetch).toHaveBeenCalledTimes(1);
+    document.getElementById("chatgptscraper-copy-close-btn").click();
   });
 
   it("keeps DOM extraction usable when timestamp APIs fail", async () => {

@@ -24,7 +24,7 @@
     {
       "icon": "bi-stars",
       "title": "AI Conversation Scrapers",
-      "description": "Bookmarklets for exporting AI conversations and ChatGPT sidebar links, and copying local ChatGPT and Claude backup paths.",
+      "description": "Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, and copying local backup paths.",
       "url": "aiscrapers",
       "created": "2026-01-11T12:22:42+08:00"
     },

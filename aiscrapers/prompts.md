@@ -1,5 +1,16 @@
 # Prompts
 
+## Update blocks, 05 Dec 2026
+
+<!--
+cd ~/code/tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+We've updated `~/code/chatgpt-to-markdown/` and `~/code/scripts/{chatcli,claudecli}` in the last few weeks. See the changes, and make sure that `aiscrapers/{chatgptscraper,claudescraper}.js` would produce the same Markdown output to the extent possible - whether copying chats or prompts.
+
+<!-- codex resume 01a24400-09fc-7e12-b049-272bccd8243d -->
+
 ## Copy ChatGPT/Claude Path, 01 Dec 2026
 
 <!--
