@@ -32,6 +32,11 @@ const scrapers = {
     scriptPath: "backup-path.js",
     call: "",
   },
+  "chatgpt-show-more": {
+    label: "Expand ChatGPT Show More",
+    scriptPath: "chatgpt-show-more.js",
+    call: "",
+  },
 };
 
 const setLoading = (isLoading) => {

@@ -1,6 +1,6 @@
 # AI Conversation Scrapers
 
-Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, and copying local backup paths.
+Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, copying local backup paths, and expanding ChatGPT prompts.
 
 ChatGPT and Claude prompt exports include timestamps when available. ChatGPT plugin mentions appear as @Plugin Name.
 
@@ -11,6 +11,7 @@ ChatGPT and Claude use the conversation's update time in Markdown frontmatter wh
 - **Gemini Scraper**, **Claude Scraper**, and **ChatGPT Scraper** export the current conversation.
 - **ChatGPT Chats** collects the title and URL of every rendered chat in the ChatGPT sidebar. Leave its copy controls open while scrolling to retain chats as ChatGPT reveals them, then copy either a Markdown list or a JSON array of `{ "title", "url" }` objects.
 - **Copy ChatGPT/Claude Backup Path** copies a shell-ready path for the open conversation. It uses the default `chatcli backup` and `claudecli backup` naming rules. Local files can affect the actual path when ChatGPT titles collide or Claude reuses a legacy filename.
+- **Expand ChatGPT Show More** opens visible collapsed "Show more" controls in the ChatGPT conversation and opens new ones as you scroll. Run it again to stop, or reload the tab. Once opened, a control can be collapsed manually while ChatGPT keeps the same button mounted.
 - **Copy prompts** shows the first copied prompt's timestamp in the header and each later prompt's timestamp on its preceding separator, in Singapore time when available.
 - Copy controls stay open so you can choose another format; the chosen button shows **Copied** for three seconds. Close the toolbar with **×** when finished.
 

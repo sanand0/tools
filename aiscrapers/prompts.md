@@ -1,5 +1,28 @@
 # Prompts
 
+## ChatGPT flicker, 08 Dec 2026
+
+<!--
+cd ~/code/anand-chrome-tools
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+On my Edge browser (CDP localhost:9222, use devtools skill and prefer background browsing rather than stealing focus), I have https://chatgpt.com/c/6b162ef5-4dd8-83ec-ac76-5af9aae0dd13 open.
+ChatGPT flickers when I have relatively long user prompts that triggers the "Show more" dropdown which keeps toggling open and closed multiple times per second.
+This is disturbing.
+What's the cleanest fix for this? Is some kind of cache causing this problem that you can resolve?
+Is there some patch we can apply that's permanent without messing about with the internals of code or will cause any future problems?
+Or do we need to make a change in this extension?
+Explore first, see why the problem exists, what are possible fixes, and recommend the best options, prioritized, with pros and cons.
+
+---
+
+On ~/code/tools/aiscrapers/ create a new bookmarklet that will fix this problem across all visible "Show more" buttons.
+Perhaps even (in a lightweight way) monitor any "Show more" buttons buttons that appear when I scroll and handle them.
+Test them out - https://chatgpt.com/c/6b162ef5-4dd8-83ec-ac76-5af9aae0dd13 might be a candidate - preferably without stealing focus.
+
+<!-- codex resume 01a25488-40fd-76a1-a758-538e2e0737c6 -->
+
 ## Update blocks, 05 Dec 2026
 
 <!--

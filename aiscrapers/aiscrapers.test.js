@@ -27,6 +27,78 @@ describe("Copy ChatGPT/Claude Backup Path", () => {
   });
 });
 
+describe("Expand ChatGPT Show More", () => {
+  it("expands visible disclosures, follows scrolling and new controls, and toggles off", async () => {
+    const { page, window, document } = await loadFrom(import.meta.dirname);
+    const link = document.querySelector('[data-scraper="chatgpt-show-more"]');
+    expect(link.textContent.trim()).toBe("Expand ChatGPT Show More");
+    expect(link.href).toMatch(/^javascript:/);
+    const run = decodeURIComponent(link.href.slice("javascript:".length));
+
+    page.url = "https://chatgpt.com/c/example";
+    document.body.innerHTML = `<main>
+      <button aria-expanded="false">Show more</button>
+      <button aria-expanded="false">Show more</button>
+      <button aria-expanded="true">Show less</button>
+      <button aria-expanded="false">Show more results</button>
+      <button aria-expanded="false" hidden>Show more</button>
+      <button aria-expanded="false">Show more</button>
+      <div aria-hidden="true"><button aria-expanded="false">Show more</button></div>
+    </main><aside><button aria-expanded="false">Show more</button></aside>`;
+    const [first, second, expanded, other, hidden, offscreen, ariaHidden, sidebar] = document.querySelectorAll("button");
+    const visible = new Set([first, second, expanded, other, hidden, ariaHidden, sidebar]);
+    const clicks = [];
+    document.addEventListener("click", ({ target }) => {
+      clicks.push(target);
+      target.setAttribute("aria-expanded", "true");
+      target.textContent = "Show less";
+    });
+    let nextPosition = 0;
+    const positions = new Map();
+    function place(button) {
+      const left = nextPosition;
+      nextPosition += 20;
+      positions.set(left + 5, button);
+      button.getBoundingClientRect = () => ({
+        left, right: left + 10, top: 10, bottom: 20,
+      });
+    }
+    document.elementFromPoint = (x) => {
+      const button = positions.get(x);
+      return visible.has(button) ? button : null;
+    };
+    for (const button of document.querySelectorAll("button")) place(button);
+
+    await page.evaluate(run);
+    expect(clicks).toEqual([first, second]);
+
+    first.setAttribute("aria-expanded", "false");
+    first.textContent = "Show more";
+    visible.add(offscreen);
+    window.dispatchEvent(new window.Event("scroll"));
+    await page.waitUntilComplete();
+    expect(clicks).toEqual([first, second, offscreen]);
+
+    const late = hidden.cloneNode(true);
+    late.hidden = false;
+    place(late);
+    visible.add(late);
+    document.querySelector("main").append(late);
+    await page.waitUntilComplete();
+    expect(clicks).toEqual([first, second, offscreen, late]);
+
+    await page.evaluate(run);
+    const afterStop = hidden.cloneNode(true);
+    afterStop.hidden = false;
+    place(afterStop);
+    visible.add(afterStop);
+    document.querySelector("main").append(afterStop);
+    window.dispatchEvent(new window.Event("scroll"));
+    await page.waitUntilComplete();
+    expect(clicks).toEqual([first, second, offscreen, late]);
+  });
+});
+
 describe("geminiscraper table handling", () => {
   let window;
   let document;
