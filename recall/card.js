@@ -1,4 +1,4 @@
-import { marked } from "https://cdn.jsdelivr.net/npm/marked/+esm";
+import { marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
 import { files, fetchAll, filterNotes, renderStar } from "./notes.js";
 
@@ -11,10 +11,10 @@ export async function createCard(parent, opts = {}) {
       <div class="card-header">
         <div class="row">
           <div class="col-md-4">
-            <select class="form-select form-select-sm note-file mb-2"></select>
+            <select class="form-select form-select-sm note-file mb-2" aria-label="Deck"></select>
           </div>
           <div class="col-md-8 d-flex">
-            <input type="search" class="form-control form-control-sm note-search mb-2 me-auto" placeholder="Search" />
+            <input type="search" class="form-control form-control-sm note-search mb-2 me-auto" placeholder="Search" aria-label="Search notes" />
             <button class="btn btn-outline-warning btn-sm note-star text-nowrap ms-2 mb-2" title="Star"><i class="bi bi-star"></i></button>
             <button class="btn btn-secondary btn-sm note-copy text-nowrap ms-2 mb-2" title="Copy"><i class="bi bi-clipboard"></i> <span class="d-none d-sm-inline">Copy</span></button>
             <button class="btn btn-success btn-sm note-quiz text-nowrap ms-2 mb-2" title="Quiz"><i class="bi bi-question-circle"></i> <span class="d-none d-sm-inline">Quiz</span></button>

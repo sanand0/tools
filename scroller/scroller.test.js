@@ -79,7 +79,7 @@ describe("scroller bookmarklet page", () => {
     const { document } = await loadFrom(toolDir);
     const link = document.getElementById("bookmarklet");
     if (!link) throw new Error("bookmarklet link missing");
-    const minified = (await readMinified()).trim();
+    const minified = await readMinified();
     expect(link.getAttribute("href")).toBe(
       "javascript:" + encodeURIComponent(`${minified};scroller.mount();`),
     );

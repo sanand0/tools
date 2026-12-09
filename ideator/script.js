@@ -1,6 +1,6 @@
-import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html/+esm";
-import { unsafeHTML } from "https://cdn.jsdelivr.net/npm/lit-html/directives/unsafe-html.js";
-import { marked } from "https://cdn.jsdelivr.net/npm/marked/+esm";
+import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html@3/+esm";
+import { unsafeHTML } from "https://cdn.jsdelivr.net/npm/lit-html@3/directives/unsafe-html.js";
+import { marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
 
 // Note sources
@@ -21,11 +21,6 @@ const SOURCES = [
     id: "ai",
     name: "AI Capabilities",
     url: "https://raw.githubusercontent.com/sanand0/til/refs/heads/live/ai-capabilities.md",
-  },
-  {
-    id: "questions",
-    name: "Questions",
-    url: "https://raw.githubusercontent.com/sanand0/til/refs/heads/live/questions.md",
   },
 ];
 

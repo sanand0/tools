@@ -249,7 +249,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const sources = Array.isArray(config?.sources) ? config.sources : [];
     if (sampleContainer && sources.length) {
       const label = document.createElement("span");
-      label.className = "text-secondary small fw-semibold me-1";
+      label.className = "text-body-secondary small fw-semibold me-1";
       label.textContent = "Examples";
       sampleContainer.replaceChildren(
         label,

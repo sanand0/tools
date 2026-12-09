@@ -1,5 +1,5 @@
-import { gemini } from "https://cdn.jsdelivr.net/npm/asyncllm@1/dist/gemini.js";
-import { anthropic } from "https://cdn.jsdelivr.net/npm/asyncllm@1/dist/anthropic.js";
+import { gemini } from "https://cdn.jsdelivr.net/npm/asyncllm@2/dist/gemini.js";
+import { anthropic } from "https://cdn.jsdelivr.net/npm/asyncllm@2/dist/anthropic.js";
 import JSZip from "https://cdn.jsdelivr.net/npm/jszip@3/+esm";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
 import saveform from "https://cdn.jsdelivr.net/npm/saveform@1.2";

@@ -1109,8 +1109,8 @@ describe("music player integration", () => {
 
   it.each([
     { days: 1, newer: 0, excluded: true },
-    { days: 7, newer: 0, excluded: true },
-    { days: 8, newer: 0, excluded: false },
+    { days: 30, newer: 0, excluded: true },
+    { days: 31, newer: 0, excluded: false },
     { days: 1, newer: 199, excluded: true },
     { days: 1, newer: 200, excluded: false },
   ])("filters similar songs using both history limits: %j", async ({ days, newer, excluded }) => {

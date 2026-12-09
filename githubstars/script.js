@@ -1,5 +1,5 @@
-import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html/+esm";
-import { marked } from "https://cdn.jsdelivr.net/npm/marked/+esm";
+import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html@3/+esm";
+import { marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
 import saveform from "https://cdn.jsdelivr.net/npm/saveform@1.2";
 import { loadConfigJson, readListParam, readParam } from "../common/demo.js";
@@ -129,7 +129,7 @@ function renderSamples(samples) {
     return;
   }
   const label = document.createElement("span");
-  label.className = "text-secondary small fw-semibold me-1";
+  label.className = "text-body-secondary small fw-semibold me-1";
   label.textContent = "Examples";
   sampleContainer.replaceChildren(
     label,

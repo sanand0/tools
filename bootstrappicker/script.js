@@ -1,5 +1,6 @@
 // @ts-check
 import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html@3/+esm";
+import { bookmarkletHref } from "../common/bookmarklet.js";
 
 const container = /** @type {HTMLElement} */ (document.getElementById("bookmarklet-root"));
 const previewBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("launch-preview"));
@@ -20,7 +21,7 @@ const renderView = () => {
           🎨 Theme Picker
         </a>
       </div>
-      <p class="mb-0 text-secondary">Drag the button to your bookmarks bar, then click it on any page.</p>
+      <p class="mb-0 text-body-secondary">Drag the button to your bookmarks bar, then click it on any page.</p>
     </div>
   `;
 };
@@ -33,10 +34,10 @@ update();
 
 async function loadBookmarklet() {
   try {
-    const response = await fetch("bootstrappicker.min.js");
+    const response = await fetch("bootstrappicker.min.js", { cache: "no-store" });
     if (!response.ok) throw new Error("Failed to fetch bookmarklet script");
     const code = (await response.text()).trim();
-    const href = "javascript:" + encodeURIComponent(`${code};bootstrapThemePicker.open();`);
+    const href = bookmarkletHref(code, "bootstrapThemePicker.open();");
     state.status = "ready";
     state.href = href;
     update();

@@ -5,8 +5,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Codex Session Log Converter</title>
+  <meta name="description" content="Turn Codex CLI session JSONL logs into Markdown recaps." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3QgeD0iMyIgeT0iNSIgd2lkdGg9IjI2IiBoZWlnaHQ9IjIyIiByeD0iMyIgZmlsbD0iIzE1MmM0ZiIvPjxwYXRoIGQ9Ik05IDcuNWEuNS41IDAgMCAxIC41LS41aDEzYTEgMSAwIDAgMSAxIDF2MTZhMSAxIDAgMCAxLTEgMUg5LjVBMSAxIDAgMCAxIDggMjIuNVY3LjV6IiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTEyLjUgMTRhLjUuNSAwIDAgMSAuNS0uNWg1YTIuNSAyLjUgMCAwIDEgMCA1aC01YS41LjUgMCAwIDEtLjUtLjV2LTMuek0xMi41IDE4YS41LjUgMCAwIDEgLjUtLjVoNGEuNS41IDAgMCAxIDAgMUgxM2EuNS41IDAgMCAxLS41LS41di0uNXoiIGZpbGw9IiMxNTJjNGYiLz48cGF0aCBkPSJNOSAzYTIgMiAwIDAgMSAyLTJoNGEyIDIgMCAwIDEgMiAyaC0uNXYxSDkuNXYtMWgtLjVaTTcuNSA3YS41LjUgMCAwIDEgLjUtLjVoLjV2MTfoLTVhMSAxIDAgMCAxLTEtMVY4YS41LjUgMCAwIDEgMSAwIDEuNSAxLjUgMCAwIDAgMS41LTEuNXoiIGZpbGw9IiMxMDIwMzQiLz48L3N2Zz4=" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous" />
+  <link rel="stylesheet" href="../common/theme.css" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.css" rel="stylesheet" crossorigin="anonymous" />
   <style>
     .drop-zone {
@@ -49,8 +51,8 @@
 
 <body>
   <nav class="navbar navbar-expand-lg bg-body-tertiary mb-4" data-bs-theme="dark">
-    <div class="container">
-      <a class="navbar-brand d-flex align-items-center" href="../">
+    <div class="container flex-nowrap">
+      <a class="navbar-brand text-truncate" href="../">
         <i class="bi bi-journal-text me-2"></i>
         Codex Log Converter
       </a>
@@ -59,18 +61,18 @@
   </nav>
   <main class="container pb-5">
     <header class="mt-4 mb-4">
-      <h2 class="fs-4 mb-2">Convert Codex logs into readable Markdown</h2>
-      <p class="text-secondary mb-0">Drop a <code>.jsonl</code> session log from <code>~/.codex/sessions/yyyy/mm/dd/</code> to get a Markdown recap with tool calls and outputs.</p>
+      <h1 class="fs-4 mb-2">Convert Codex logs into readable Markdown</h1>
+      <p class="text-body-secondary mb-0">Drop a <code>.jsonl</code> session log from <code>~/.codex/sessions/yyyy/mm/dd/</code> to get a Markdown recap with tool calls and outputs.</p>
     </header>
     <div id="sampleContainer" class="d-flex flex-wrap align-items-center gap-2 mb-3"></div>
     <div id="alertContainer" class="mb-3"></div>
     <div id="dropZone" class="drop-zone mb-3">
-      <input id="fileInput" type="file" accept=".jsonl,application/jsonl,application/octet-stream" />
+      <input id="fileInput" type="file" aria-label="Codex session log (.jsonl)" accept=".jsonl,application/jsonl,application/octet-stream" />
       <div class="d-flex flex-column align-items-center gap-2">
         <i class="bi bi-cloud-arrow-up fs-1 text-primary"></i>
         <div>
           <strong>Drag &amp; drop</strong> a Codex session log here
-          <div class="text-secondary small">or click to choose a file</div>
+          <div class="text-body-secondary small">or click to choose a file</div>
         </div>
       </div>
     </div>
@@ -78,7 +80,7 @@
       <div class="spinner-border text-primary" role="status">
         <span class="visually-hidden">Converting...</span>
       </div>
-      <p class="small text-secondary mt-2">Parsing log &amp; generating Markdown…</p>
+      <p class="small text-body-secondary mt-2">Parsing log &amp; generating Markdown…</p>
     </div>
     <div class="d-flex gap-2 mb-3">
       <button id="copyButton" type="button" class="btn btn-outline-primary flex-grow-1" disabled>
@@ -89,11 +91,12 @@
       </button>
     </div>
     <div id="markdownPreview" class="border rounded-3 bg-body-secondary p-3">
-      <p class="text-secondary m-0">Converted Markdown preview will appear here…</p>
+      <p class="text-body-secondary m-0">Converted Markdown preview will appear here…</p>
     </div>
   </main>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/js/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap-dark-theme@1" type="module"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@18/lib/marked.umd.js" crossorigin="anonymous"></script>
   <script type="module" src="script.js"></script>
 </body>
 

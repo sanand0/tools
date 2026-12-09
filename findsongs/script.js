@@ -68,7 +68,7 @@ const state = {
 };
 
 const loadingTemplate = (message) =>
-  html`<div class="list-group-item text-center text-secondary py-4">${message}</div>`;
+  html`<div class="list-group-item text-center text-body-secondary py-4">${message}</div>`;
 
 /**
  * @param {boolean} busy
@@ -142,7 +142,7 @@ function renderPlaylist() {
   ui.copyBtn.innerHTML = defaultCopyLabel;
 
   if (!state.playlist.length) {
-    render(html`<div class="list-group-item text-center text-secondary py-4">No playlist yet.</div>`, ui.playlist);
+    render(html`<div class="list-group-item text-center text-body-secondary py-4">No playlist yet.</div>`, ui.playlist);
     ui.copyBtn.disabled = true;
     ui.refineBtn.disabled = true;
     return;
@@ -345,7 +345,7 @@ function renderSamples(presets) {
     return;
   }
   const label = document.createElement("span");
-  label.className = "text-secondary small fw-semibold me-1";
+  label.className = "text-body-secondary small fw-semibold me-1";
   label.textContent = "Examples";
   ui.sampleContainer.replaceChildren(
     label,

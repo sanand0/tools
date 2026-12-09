@@ -343,7 +343,7 @@ const contrastColor = (color) => {
 
 const renderEmptyState = () => {
   const empty = document.createElement("div");
-  empty.className = "text-secondary";
+  empty.className = "text-body-secondary";
   empty.textContent = "Paste data to see the generated HTML table.";
   previewContainer.replaceChildren(empty);
   copyButton.disabled = true;

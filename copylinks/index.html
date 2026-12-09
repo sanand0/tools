@@ -5,15 +5,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Copy Links</title>
+  <meta name="description" content="Bookmarklets to copy all page URLs as TSV or copy the current URL with a selected text fragment." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20x2%3D%221%22%20y1%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%235eead4%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%230ea5e9%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M22%2032a10%2010%200%200%201%2010-10h8%22%20fill%3D%22none%22%20stroke%3D%22%231b1a17%22%20stroke-width%3D%226%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M42%2032a10%2010%200%200%201-10%2010h-8%22%20fill%3D%22none%22%20stroke%3D%22%231b1a17%22%20stroke-width%3D%226%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M27%2032h10%22%20fill%3D%22none%22%20stroke%3D%22%231b1a17%22%20stroke-width%3D%226%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/css/bootstrap.min.css" />
+  <link rel="stylesheet" href="../common/theme.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.css" />
 </head>
 
 <body class="bg-body-tertiary">
   <nav class="navbar navbar-expand-lg bg-body-tertiary mb-4" data-bs-theme="dark">
-    <div class="container">
-      <a class="navbar-brand d-flex align-items-center" href="../">
+    <div class="container flex-nowrap">
+      <a class="navbar-brand text-truncate" href="../">
         <i class="bi bi-link-45deg me-2"></i>
         Copy Links
       </a>
@@ -26,20 +28,20 @@
       <div class="col-lg-8 col-xl-7">
         <header class="mb-5 text-center">
           <h1 class="display-5 mb-2">Copy Links</h1>
-          <p class="lead text-secondary">Copy every link on a page, or share the exact passage you selected</p>
+          <p class="lead text-body-secondary">Copy every link on a page, or share the exact passage you selected</p>
         </header>
 
         <section class="bg-body shadow-sm border rounded-3 p-4 text-center mb-5">
           <p class="mb-3">Drag these buttons to your bookmarks bar:</p>
           <div class="d-flex flex-wrap justify-content-center gap-2 mb-3" id="bookmarklets">
-            <a href="" class="btn btn-primary btn-lg shadow-sm" data-bookmarklet="links">
+            <a class="btn btn-primary btn-lg shadow-sm" data-bookmarklet="links">
               <i class="bi bi-link-45deg me-1"></i> Copy Links
             </a>
-            <a href="" class="btn btn-success btn-lg shadow-sm" data-bookmarklet="text-fragment">
+            <a class="btn btn-success btn-lg shadow-sm" data-bookmarklet="text-fragment">
               <i class="bi bi-highlighter me-1"></i> Copy URL + Text Fragment
             </a>
           </div>
-          <p class="text-secondary small mb-0" id="bookmarklet-status">
+          <p class="text-body-secondary small mb-0" id="bookmarklet-status">
             <span id="bookmarklet-spinner" class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
             <span id="bookmarklet-status-text">Loading bookmarklets...</span>
           </p>
@@ -47,7 +49,7 @@
         </section>
 
         <section class="bg-body shadow-sm border rounded-3 p-4">
-          <h2 class="h5 text-secondary text-center mb-3">Usage</h2>
+          <h2 class="h5 text-body-secondary text-center mb-3">Usage</h2>
           <ol class="mb-0 ps-3">
             <li>Use <kbd>Copy Links</kbd> to copy every unique page and asset URL as tab-separated values.</li>
             <li>Or select a passage and use <kbd>Copy URL + Text Fragment</kbd> to copy a link that highlights it.</li>

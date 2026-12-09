@@ -68,13 +68,13 @@ Structure it as:
 Be specific. Use web search. Cite sources. If you're uncertain, say so.`;
 
     expect(window.__researchmeRedirectTarget).toBe(
-      `https://chatgpt.com/?q=${encodeURIComponent(prompt)}&model=gpt-5.4`,
+      `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`,
     );
 
     claudeButton.click();
 
     expect(window.__researchmeRedirectTarget).toBe(
-      `https://claude.ai/new?q=${encodeURIComponent(prompt)}&model=claude-sonnet-4.6`,
+      `https://claude.ai/new?q=${encodeURIComponent(prompt)}`,
     );
   });
 });

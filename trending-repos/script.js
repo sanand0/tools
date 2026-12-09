@@ -55,6 +55,9 @@ function initFiltersFromQuery() {
   const languages = params.getAll("lang");
   if (statuses.length) state.filters.status = new Set(statuses);
   if (languages.length) state.filters.language = new Set(languages);
+  const [key, direction] = (params.get("sort") ?? "").split("-");
+  if (["status", "language", "repo", "currentStars", "stars", "date"].includes(key))
+    state.sort = { key: /** @type {SortKey} */ (key), direction: direction === "asc" ? "asc" : "desc" };
 }
 
 async function loadData() {
@@ -174,6 +177,8 @@ function updateQueryParams() {
   const params = new URLSearchParams();
   state.filters.status.forEach((status) => params.append("status", status));
   state.filters.language.forEach((lang) => params.append("lang", lang));
+  if (state.sort.key !== "stars" || state.sort.direction !== "desc")
+    params.set("sort", `${state.sort.key}-${state.sort.direction}`);
   const qs = params.toString();
   const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
   window.history.replaceState({}, "", nextUrl);
@@ -203,13 +208,14 @@ function changeSort(key) {
     state.sort.key = key;
     state.sort.direction = key === "repo" || key === "language" ? "asc" : "desc";
   }
+  updateQueryParams();
   renderApp();
 }
 
 function renderApp() {
   if (state.loading) {
     render(
-      html`<section class="py-5 d-flex flex-column align-items-center justify-content-center text-secondary">
+      html`<section class="py-5 d-flex flex-column align-items-center justify-content-center text-body-secondary">
         <div class="spinner-border text-primary mb-3" role="status" aria-hidden="true"></div>
         <p class="mb-0">Fetching the latest weekly trending repositories…</p>
       </section>`,
@@ -291,6 +297,8 @@ function renderApp() {
       <style>
         /* Mobile card layout styles */
         .repo-card {
+          position: relative;
+          overflow-wrap: anywhere;
           border: 1px solid var(--bs-border-color);
           border-radius: 0.5rem;
           padding: 1rem;
@@ -298,7 +306,8 @@ function renderApp() {
           background: var(--bs-body-bg);
           transition: all 0.2s;
         }
-        .repo-card:hover {
+        .repo-card:hover,
+        .repo-card:focus-within {
           border-color: var(--bs-primary);
           box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
         }
@@ -332,7 +341,7 @@ function renderApp() {
           opacity: 0.9;
         }
         .repo-card-notes {
-          color: var(--bs-primary);
+          color: var(--bs-primary-text-emphasis);
           font-size: 0.875rem;
           line-height: 1.4;
           margin-bottom: 0.5rem;
@@ -409,7 +418,7 @@ function renderApp() {
             const active = state.filters.status.has(code);
             const classes = `btn btn-outline-primary ${
               active ? "active" : ""
-            } w-100 h-100 text-start d-flex justify-content-between align-items-center`;
+            } w-100 h-100 text-start d-flex justify-content-between align-items-center gap-2`;
             return html`<div class="col">
               <button type="button" class=${classes} aria-pressed=${active} @click=${() => toggleStatusFilter(code)}>
                 <span>${code} <span class="d-none d-md-inline">${label}</span></span>
@@ -422,9 +431,10 @@ function renderApp() {
         <div class="filter-buttons mb-3">
           ${languageTallies.map(({ key, label, count }) => {
             const active = state.filters.language.has(key);
+            // text-body-emphasis: btn-outline-secondary's grey text is too faint on dark backgrounds
             const classes = `btn btn-outline-secondary ${
-              active ? "active" : ""
-            } w-100 h-100 text-start d-flex justify-content-between align-items-center`;
+              active ? "active" : "text-body-emphasis"
+            } w-100 h-100 text-start d-flex justify-content-between align-items-center gap-2`;
             return html`<div class="col">
               <button type="button" class=${classes} aria-pressed=${active} @click=${() => toggleLanguageFilter(key)}>
                 <span>${label}</span>
@@ -437,8 +447,8 @@ function renderApp() {
         <!-- Mobile Sort Dropdown -->
         <div class="mobile-sort mb-3">
           <div class="d-flex gap-2 align-items-center">
-            <label class="form-label mb-0 text-nowrap">Sort by:</label>
-            <select class="form-select form-select-sm" @change=${(e) => changeSort(e.target.value)}>
+            <label class="form-label mb-0 text-nowrap" for="mobile-sort">Sort by:</label>
+            <select id="mobile-sort" class="form-select form-select-sm" @change=${(e) => changeSort(e.target.value)}>
               ${sortOptions.map(({ key, label }) => {
                 const selected = state.sort.key === key;
                 return html`<option value=${key} ?selected=${selected}>
@@ -448,11 +458,9 @@ function renderApp() {
             </select>
             <button
               class="btn btn-sm btn-outline-primary"
-              @click=${() => {
-                state.sort.direction = state.sort.direction === "asc" ? "desc" : "asc";
-                renderApp();
-              }}
+              @click=${() => changeSort(state.sort.key)}
               title="Toggle sort direction"
+              aria-label="Toggle sort direction"
             >
               <i class="bi ${state.sort.direction === "asc" ? "bi-sort-up" : "bi-sort-down"}"></i>
             </button>
@@ -464,11 +472,13 @@ function renderApp() {
           ${sorted.length
             ? sorted.map(
                 (row) =>
-                  html`<div class="repo-card" role="button" @click=${() => window.open(row.url, "_blank", "noopener")}>
+                  html`<div class="repo-card">
                     <div class="repo-card-header">
                       <div class="repo-card-status">${row.status}</div>
                       <div style="flex: 1; min-width: 0;">
-                        <div class="repo-card-title">${row.repo}</div>
+                        <a class="repo-card-title d-block text-decoration-none stretched-link" href=${row.url} target="_blank" rel="noopener"
+                          >${row.repo}</a
+                        >
                         ${row.language
                           ? html`<div class="text-muted small"><i class="bi bi-code-slash"></i> ${row.language}</div>`
                           : ""}
@@ -494,7 +504,7 @@ function renderApp() {
                     </div>
                   </div>`,
               )
-            : html`<div class="text-center py-5 text-secondary">No repositories match these filters yet.</div>`}
+            : html`<div class="text-center py-5 text-body-secondary">No repositories match these filters yet.</div>`}
         </div>
 
         <!-- Desktop Table View -->
@@ -509,13 +519,16 @@ function renderApp() {
                     return html`<th
                       scope="col"
                       class=${className ?? ""}
-                      style="cursor: pointer"
-                      @click=${() => changeSort(key)}
+                      aria-sort=${isSorted ? (state.sort.direction === "asc" ? "ascending" : "descending") : "none"}
                     >
-                      <span class="d-inline-flex align-items-center gap-1">
+                      <button
+                        type="button"
+                        class="btn btn-link p-0 fw-bold text-reset text-decoration-none d-inline-flex align-items-center gap-1"
+                        @click=${() => changeSort(key)}
+                      >
                         <span>${label}</span>
                         ${icon ? html`<i class="bi ${icon}"></i>` : ""}
-                      </span>
+                      </button>
                     </th>`;
                   })}
                 </tr>
@@ -524,16 +537,17 @@ function renderApp() {
                 ${sorted.length
                   ? sorted.map(
                       (row) =>
-                        html`<tr
-                          role="button"
-                          class="position-relative"
-                          style="cursor: pointer"
-                          @click=${() => window.open(row.url, "_blank", "noopener")}
-                        >
+                        html`<tr class="position-relative">
                           <td class="text-center">${row.status}</td>
                           <td class="text-nowrap">${row.language || "—"}</td>
                           <td>
-                            <div class="fw-semibold text-break">${row.repo}</div>
+                            <a
+                              class="fw-semibold text-break link-body-emphasis text-decoration-none stretched-link"
+                              href=${row.url}
+                              target="_blank"
+                              rel="noopener"
+                              >${row.repo}</a
+                            >
                             ${row.description
                               ? html`<div class="small text-break" style="opacity: 0.85">${row.description}</div>`
                               : ""}
@@ -545,7 +559,7 @@ function renderApp() {
                         </tr>`,
                     )
                   : html`<tr>
-                      <td colspan=${columns.length} class="text-center py-5 text-secondary">
+                      <td colspan=${columns.length} class="text-center py-5 text-body-secondary">
                         No repositories match these filters yet.
                       </td>
                     </tr>`}

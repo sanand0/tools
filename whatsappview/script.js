@@ -9,6 +9,7 @@ const $threads = document.querySelector("#threadContainer");
 const $spinner = document.querySelector("#spinner");
 const $alertContainer = document.querySelector("#alertContainer");
 const $sampleContainer = document.querySelector("#sampleContainer");
+const $jsonError = document.querySelector("#jsonError");
 const copyBtn = document.querySelector("#copyMarkdown");
 const defaultCopyLabel = copyBtn?.innerHTML ?? "";
 let currentThreads = [];
@@ -35,7 +36,7 @@ function renderSamples(chats) {
     return;
   }
   const label = document.createElement("span");
-  label.className = "text-secondary small fw-semibold me-1";
+  label.className = "text-body-secondary small fw-semibold me-1";
   label.textContent = "Examples";
   $sampleContainer.replaceChildren(
     label,
@@ -58,9 +59,7 @@ async function loadChat(id, { parse = false } = {}) {
     const response = await fetch(chat.path);
     if (!response.ok) throw new Error(`Failed to load ${chat.path}: HTTP ${response.status}`);
     $json.value = await response.text();
-    copyBtn.disabled = true;
-    copyBtn.innerHTML = defaultCopyLabel;
-    if (parse) $form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    if (parse) render();
   } catch (error) {
     alert({ title: "Load failed", body: error.message, color: "danger" });
   } finally {
@@ -68,29 +67,32 @@ async function loadChat(id, { parse = false } = {}) {
   }
 }
 
-$form?.addEventListener("submit", (e) => {
-  e.preventDefault();
-  copyBtn.disabled = true;
+// Render as soon as JSON is pasted or typed. Invalid JSON (e.g. mid-typing) shows inline, not as an alert.
+function render() {
   copyBtn.innerHTML = defaultCopyLabel;
-
-  setLoading(true);
+  const text = $json.value.trim();
+  let messages = [];
   try {
-    const messages = JSON.parse($json.value || "[]");
-    const threads = threadMessages(Array.isArray(messages) ? messages : []);
-    currentThreads = threads;
-    $threads.replaceChildren();
-    $threads.insertAdjacentHTML("beforeend", renderThreads(threads));
-    copyBtn.disabled = !threads.length;
-    $alertContainer?.replaceChildren();
+    messages = text ? JSON.parse(text) : [];
+    $json.classList.remove("is-invalid");
   } catch (error) {
-    currentThreads = [];
-    $threads.replaceChildren();
-    copyBtn.disabled = true;
-    alert({ title: "Parse failed", body: error.message, color: "danger" });
-  } finally {
-    setLoading(false);
+    $json.classList.add("is-invalid");
+    $jsonError.textContent = `Not valid JSON yet: ${error.message}`;
   }
+  currentThreads = threadMessages(Array.isArray(messages) ? messages : []);
+  $threads.replaceChildren();
+  $threads.insertAdjacentHTML("beforeend", renderThreads(currentThreads));
+  copyBtn.disabled = !currentThreads.length;
+}
+
+let renderTimer;
+$json.addEventListener("input", (e) => {
+  clearTimeout(renderTimer);
+  // Paste is one big input event: render now. Typing is debounced so large chats don't re-render per key.
+  if (/** @type {InputEvent} */ (e).inputType === "insertFromPaste") render();
+  else renderTimer = setTimeout(render, 300);
 });
+$form?.addEventListener("submit", (e) => e.preventDefault());
 
 copyBtn?.addEventListener("click", async () => {
   if (!currentThreads.length) return;
@@ -105,8 +107,9 @@ function threadMessages(messages) {
   const lookup = new Map(messages.map((m) => [m.messageId, m]));
   const threads = [];
   for (const message of messages) {
-    if (message.quoteMessageId) {
-      const quote = lookup.get(message.quoteMessageId);
+    // Quotes of messages outside this export start their own thread
+    const quote = message.quoteMessageId && lookup.get(message.quoteMessageId);
+    if (quote) {
       if (!quote.replies) quote.replies = [];
       quote.replies.push(message);
     } else {
@@ -115,6 +118,10 @@ function threadMessages(messages) {
   }
   return threads;
 }
+
+// Chat text is untrusted (anyone in the group wrote it): escape before it reaches innerHTML
+const esc = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function renderThreads(threads) {
   let lastDate = null;
@@ -144,8 +151,8 @@ function renderThreads(threads) {
           <div class="thread mb-3">
             <div class="d-flex justify-content-between align-items-start">
                 <div class="message-content d-flex">
-                  <strong class="author">${thread.author}</strong>
-                  <span class="message-text ms-2">${thread.text}${thread.reactions ? ` [${thread.reactions}]` : ""}</span>
+                  <strong class="author">${esc(thread.author)}</strong>
+                  <span class="message-text ms-2">${esc(thread.text)}${thread.reactions ? ` [${esc(thread.reactions)}]` : ""}</span>
                 </div>
                 <div class="message-meta text-end text-muted small text-nowrap">
                   ${showDate ? `${date}` : ""} ${time}
@@ -180,8 +187,8 @@ function renderThreads(threads) {
             return `
               <div class="reply d-flex justify-content-between align-items-start mb-2">
                 <div class="message-content">
-                  <strong class="author">${reply.author}</strong>
-                  <span class="message-text ms-2">${reply.text}${reply.reactions ? ` [${reply.reactions}]` : ""}</span>
+                  <strong class="author">${esc(reply.author)}</strong>
+                  <span class="message-text ms-2">${esc(reply.text)}${reply.reactions ? ` [${esc(reply.reactions)}]` : ""}</span>
                 </div>
                 <div class="message-meta text-end text-muted small text-nowrap">
                   ${showReplyDate ? `${replyDate}` : ""} ${replyTime}
@@ -230,6 +237,8 @@ function escapeMarkdown(text) {
 }
 
 async function init() {
+  // saveform restored the last pasted JSON: show it straight away
+  if ($json.value.trim()) render();
   try {
     config = await loadConfigJson("config.json");
     renderSamples(config.chats);

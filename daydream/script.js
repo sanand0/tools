@@ -1,4 +1,4 @@
-import { marked } from "https://cdn.jsdelivr.net/npm/marked/+esm";
+import { marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 import { default as fuzzysort } from "https://cdn.jsdelivr.net/npm/fuzzysort@3.1.0/+esm";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
 import * as d3 from "https://cdn.jsdelivr.net/npm/d3@7/+esm";

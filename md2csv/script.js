@@ -1,6 +1,6 @@
 import { objectsToCsv, objectsToTsv, csvToTable, downloadCsv } from "../common/csv.js";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
-import { marked } from "https://cdn.jsdelivr.net/npm/marked/+esm";
+import { marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 import saveform from "https://cdn.jsdelivr.net/npm/saveform@1.2";
 
 const input = document.getElementById("markdownInput");
@@ -33,7 +33,7 @@ function parseTable(md) {
 
 function showError(msg) {
   output.textContent = "";
-  bootstrapAlert(msg, "danger");
+  bootstrapAlert({ title: "Extract failed", body: msg, color: "danger" });
   downloadBtn.classList.add("d-none");
   copyBtn.classList.add("d-none");
 }
@@ -56,5 +56,5 @@ extractBtn.addEventListener("click", () => {
 downloadBtn.addEventListener("click", () => downloadCsv(csv));
 copyBtn.addEventListener("click", async () => {
   await navigator.clipboard.writeText(objectsToTsv(data));
-  bootstrapAlert("Copied to clipboard");
+  bootstrapAlert({ title: "Copied", body: "Table copied as TSV for Excel.", color: "success" });
 });

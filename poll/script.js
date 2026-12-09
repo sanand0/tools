@@ -376,7 +376,7 @@ function participant(room) {
     const title = $("p-question");
     if (!q) {
       title.replaceChildren();
-      title.insertAdjacentHTML("beforeend", '<span class="spinner-border me-3" role="status"></span><span class="text-secondary">Waiting for the presenter…</span>');
+      title.insertAdjacentHTML("beforeend", '<span class="spinner-border me-3" role="status"></span><span class="text-body-secondary">Waiting for the presenter…</span>');
     } else title.textContent = q.text.trim() || "…";
     const list = $("p-choices"), choices = q?.choices ?? [];
     const buttons = new Map([...list.children].map((b) => [b.dataset.cid, b]));

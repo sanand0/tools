@@ -1,6 +1,6 @@
-# Slide Editor Tool
+# Slide Editor
 
-A beautiful, interactive slide editor for creating professional title slides.
+Design a bookmarkable title slide with Markdown, themes, fonts, colours and a background image.
 
 ## Features
 

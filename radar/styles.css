@@ -326,34 +326,7 @@ body {
   margin: 2px 0 0;
 }
 
-.header-dark-theme-slot {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  padding: 0 16px;
-  border-left: 1px solid var(--border);
-}
-
-/* dark-theme-toggle: override Bootstrap btn-primary with outline-secondary look */
-.header-dark-theme-slot .dark-theme-toggle {
-  font-size: 12px;
-  padding: 4px 10px;
-  /* Override btn-primary to look like btn-outline-secondary */
-  background-color: transparent !important;
-  border-color: var(--border) !important;
-  color: var(--text) !important;
-}
-.header-dark-theme-slot .dark-theme-toggle:hover {
-  background-color: var(--chip-bg) !important;
-}
-/* Active item inside dropdown matches chip active color */
-.header-dark-theme-slot .dropdown-item.active,
-.header-dark-theme-slot .dropdown-item:active {
-  background-color: var(--chip-active-bg, var(--q-techniques));
-  color: #fff;
-}
-
-/* Filter bar fills the flex row; dark theme slot stays fixed-width at the right */
+/* Filter bar fills the flex row */
 .filter-bar {
   flex: 1;
   min-width: 0;

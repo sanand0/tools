@@ -108,6 +108,74 @@ const detectStyle = (char) => {
 // Markdown to Unicode Conversion
 // ============================================================================
 
+// marked@18 UMD global, loaded by index.html: happy-dom 17 (tests) can't parse marked's ESM builds
+const { Marked } = window.marked;
+
+// marked >= 13 renderers receive tokens, not pre-rendered strings: render children with this.parser,
+// and use methods (not arrows) so `this` is bound. A private Marked instance leaves the global untouched.
+const markdownToUnicode = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    // Headings → bold
+    heading({ tokens }) {
+      return toBold(raw(this.parser.parseInline(tokens))) + "\n\n";
+    },
+    // Bold text → bold
+    strong({ tokens }) {
+      return toBold(raw(this.parser.parseInline(tokens)));
+    },
+    // Italic text → italic
+    em({ tokens }) {
+      return toItalic(raw(this.parser.parseInline(tokens)));
+    },
+    // Blockquotes → italic
+    blockquote({ tokens }) {
+      return toItalic(raw(this.parser.parse(tokens)).replace(/<p>/g, "").replace(/<\/p>/g, ""));
+    },
+    // Code blocks → monospace
+    code({ text }) {
+      return toMonospace(rawCode(text)) + "\n\n";
+    },
+    codespan({ text }) {
+      return toMonospace(rawCode(text));
+    },
+    // Links → text (url)
+    link({ href, tokens }) {
+      return raw(this.parser.parseInline(tokens)) || href;
+    },
+    // Images → alt text
+    image({ text }) {
+      const altText = raw(text);
+      return altText ? `[${altText}]` : "";
+    },
+    // Horizontal rule
+    hr() {
+      return "\n\n---\n\n";
+    },
+    // Paragraphs
+    paragraph({ tokens }) {
+      const content = raw(this.parser.parseInline(tokens));
+      return content.trim() ? content + "\n\n" : "";
+    },
+    // Lists
+    listitem(item) {
+      return `${raw(this.parser.parse(item.tokens, !!item.loose))}\n`;
+    },
+    list({ items, ordered, start }) {
+      const lines = items
+        .map((item) => this.listitem(item))
+        .join("")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (!lines.length) return "";
+      const first = typeof start === "number" ? start : 1;
+      return (ordered ? lines.map((line, i) => `${first + i}. ${line}`) : lines.map((line) => `• ${line}`)).join("\n") + "\n\n";
+    },
+  },
+});
+
 /**
  * Convert Markdown to Unicode-styled text
  * @param {string} markdown - Input Markdown text
@@ -117,66 +185,7 @@ const convertMarkdownToUnicode = (markdown) => {
   if (!markdown.trim()) return "";
 
   try {
-    const renderer = new marked.Renderer();
-
-    // Headings → bold
-    renderer.heading = (text) => toBold(raw(text)) + "\n\n";
-
-    // Bold text → bold
-    renderer.strong = (text) => toBold(raw(text));
-
-    // Italic text → italic
-    renderer.em = (text) => toItalic(raw(text));
-
-    // Blockquotes → italic
-    renderer.blockquote = (text) => toItalic(raw(text).replace(/<p>/g, "").replace(/<\/p>/g, ""));
-
-    // Code blocks → monospace
-    renderer.code = (code) => toMonospace(rawCode(code)) + "\n\n";
-    renderer.codespan = (code) => toMonospace(rawCode(code));
-
-    // Links → text (url)
-    renderer.link = (href, title, text) => {
-      const linkText = raw(text);
-      return linkText || href;
-    };
-
-    // Images → alt text
-    renderer.image = (href, title, alt) => {
-      const altText = raw(alt);
-      return altText ? `[${altText}]` : "";
-    };
-
-    // Horizontal rule
-    renderer.hr = () => "\n\n---\n\n";
-
-    // Paragraphs
-    renderer.paragraph = (text) => {
-      const content = raw(text);
-      return content.trim() ? content + "\n\n" : "";
-    };
-
-    // Lists
-    renderer.listitem = (text) => `${raw(text)}\n`;
-    renderer.list = (body, ordered, start = 1) => {
-      const items = body
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean);
-      if (!items.length) return "";
-      const lines = ordered
-        ? items.map((item, index) => `${start + index}. ${item}`)
-        : items.map((item) => `• ${item}`);
-      return lines.join("\n") + "\n\n";
-    };
-
-    const options = {
-      renderer: renderer,
-      gfm: true,
-      breaks: true,
-    };
-
-    return marked.parse(markdown, options);
+    return markdownToUnicode.parse(markdown);
   } catch (error) {
     setError(error.message);
     return "Failed to parse Markdown.";
@@ -444,7 +453,7 @@ This is \`"inline" code\`
 
   if (sampleContainer) {
     const label = document.createElement("span");
-    label.className = "text-secondary small fw-semibold me-1";
+    label.className = "text-body-secondary small fw-semibold me-1";
     label.textContent = "Examples";
     sampleContainer.replaceChildren(
       label,

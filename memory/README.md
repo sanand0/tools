@@ -1,6 +1,6 @@
 # Memory
 
-This is a minimal prototype of Firebase auth + storage allowing a static web app to store notes users can make public or share privately.
+Prototype of Firebase auth + storage that lets a static web app save private, shared or public notes.
 
 ## Setup
 

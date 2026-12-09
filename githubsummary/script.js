@@ -1,7 +1,7 @@
 import { asyncLLM } from "https://cdn.jsdelivr.net/npm/asyncllm@2";
 import saveform from "https://cdn.jsdelivr.net/npm/saveform@1.2";
 import { openaiConfig } from "https://cdn.jsdelivr.net/npm/bootstrap-llm-provider@1";
-import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html@3";
+import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html@3/+esm";
 import { openaiHelp } from "../common/aiconfig.js";
 import { createActivityClient } from "./activity.js";
 import { loadConfigJson, readParam } from "../common/demo.js";
@@ -473,7 +473,7 @@ async function initDemoPresets({ usernameInput, sinceInput, untilInput, toIsoDat
   };
 
   const label = document.createElement("span");
-  label.className = "text-secondary small fw-semibold me-1";
+  label.className = "text-body-secondary small fw-semibold me-1";
   label.textContent = "Examples";
 
   sampleContainer.replaceChildren(

@@ -1,4 +1,4 @@
-import { Marked } from "https://cdn.jsdelivr.net/npm/marked@13/+esm";
+import { Marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
 import saveform from "https://cdn.jsdelivr.net/npm/saveform@1.2";
 const marked = new Marked();

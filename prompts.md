@@ -1,5 +1,50 @@
 # Prompts
 
+## Modernize and standardize UI, 09 Dec 2026
+
+<!--
+cd ~/code/tools/
+claude --model opus --effort high
+-->
+
+You are the owner and long-term maintainer of this codebase. Its design is up to you.
+Read this entire project from a UI perspective. Find everything that’s broken, inconsistent, inefficient, or no longer needed.
+I would like to have a reasonably consistent UI leveraging modern browser features with better usability.
+Feel free to move stuff into shared libraries, files, etc.
+Feel free to ignore what's used less (https://sanand0.goatcounter.com/?filter=%40tools%2F shows my latest usage and you can use GOATCOUNTER_API_KEY in .env).
+Fix what you’re sure about and list the rest for me to review.
+
+---
+
+Of the changes you asked me to review:
+
+- Archive daydream, googlefit, picbook, hackernewsmd, hnlinks, speakmd, llmboundingbox, voicebot, quotesarena, googletasks. The tools can stay but needn't pollute the home page.
+- Reorder where there is compelling evidence to reorder, not marginal evidence.
+- Create the common/theme.css
+- Add the navbar + theme toggle to md2csv, whatsapp, radar - but keep in mind that radar already has a navbar and theme toggle, so whether / how to integrate.
+- Create the shared common/bookmarklet/js.
+- Pin marked, lit-html, asyncllm, leaflet versions consistently making sure they work.
+- Update whatsappview/ to shw results on paste, without needing Parse messages
+- Add labels to the 13 form fields
+- Update AGENTS.md to skip npm run lint
+
+If there's anything else you spot, fix what you're sure about and list the rest for me to review.
+
+---
+
+Add slide/ to tools.json. Add memory/ but archive it.
+Use your discretion on happy-dom, DOMPurify, highlight.js, and the 10 failing tests.
+Skip bootstrap-llm-provider issue.
+Replace the broken example image on imagegen.
+
+Commit these changes and push.
+
+---
+
+Include prompts.md (which I'm editing) in your commit.
+
+<!-- claude --resume fc617f35-65ce-42db-9c2f-662557e118f9 -->
+
 ## Markdown + JSON scrapers, 09 Aug 2026
 
 <!--

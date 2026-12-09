@@ -3,7 +3,7 @@
 // D3 v7 · marked v17 · DOMPurify (global)
 
 import * as d3 from "https://cdn.jsdelivr.net/npm/d3@7/+esm";
-import { marked } from "https://cdn.jsdelivr.net/npm/marked@17/+esm";
+import { marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 
 // ─── Geometry constants ────────────────────────────────────────────────────
 const VB = 1000; // viewBox dimension (square)

@@ -151,6 +151,10 @@ mdBtn.addEventListener("click", async () => {
 deleteBtn.addEventListener("click", async () => {
   const token = tokenInput.value.trim();
   if (!token) return showAlert("Please sign in first", "warning", true);
+  const completed = tasks.filter((t) => t.status === "completed").length;
+  // Irreversible bulk delete: native confirm is the smallest guard against a stray click
+  if (!confirm(`Permanently delete ${completed} completed task(s) across all lists? This cannot be undone.`)) return;
+  deleteBtn.disabled = true;
   try {
     status.textContent = "Deleting completed tasks";
     await deleteCompleted(token);
@@ -159,6 +163,8 @@ deleteBtn.addEventListener("click", async () => {
   } catch (e) {
     showAlert(e.message, "danger");
     status.textContent = "";
+  } finally {
+    deleteBtn.disabled = false;
   }
 });
 

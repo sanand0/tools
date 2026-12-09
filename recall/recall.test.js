@@ -7,7 +7,7 @@ global.window = window;
 global.document = document;
 
 vi.mock("https://cdn.jsdelivr.net/npm/bootstrap-alert@1", () => ({ bootstrapAlert: vi.fn() }));
-vi.mock("https://cdn.jsdelivr.net/npm/marked/+esm", () => ({ marked: { parse: (s) => s, lexer: () => [] } }));
+vi.mock("https://cdn.jsdelivr.net/npm/marked@18/+esm", () => ({ marked: { parse: (s) => s, lexer: () => [] } }));
 vi.mock("./notes.js", () => ({
   files: [
     { url: "a", name: "A" },

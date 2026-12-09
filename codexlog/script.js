@@ -1,9 +1,11 @@
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
-import { marked } from "https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.esm.js";
-import DOMPurify from "https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.es.mjs";
+import DOMPurify from "https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.es.mjs";
 import { copyText } from "../common/clipboard-utils.js";
 import { downloadBlob } from "../common/download.js";
 import { loadConfigJson, readParam } from "../common/demo.js";
+
+// marked@18 UMD global, loaded by index.html: happy-dom 17 (tests) can't parse marked's ESM builds
+const { marked } = window;
 
 const ui = {
   alertContainer: document.getElementById("alertContainer"),
@@ -43,7 +45,7 @@ const renderSamples = (samples) => {
     return;
   }
   const label = document.createElement("span");
-  label.className = "text-secondary small fw-semibold me-1";
+  label.className = "text-body-secondary small fw-semibold me-1";
   label.textContent = "Examples";
   ui.sampleContainer.replaceChildren(
     label,
@@ -75,7 +77,7 @@ const summary = (title) => `<summary><strong>${title}</strong></summary>\n\n`;
 const showPlaceholder = () => {
   if (!ui.preview) return;
   const placeholder = document.createElement("p");
-  placeholder.className = "text-secondary m-0";
+  placeholder.className = "text-body-secondary m-0";
   placeholder.textContent = "Converted Markdown preview will appear here…";
   ui.preview.replaceChildren(placeholder);
 };

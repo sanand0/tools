@@ -1,0 +1,42 @@
+/*
+ * Shared tweaks on top of Bootstrap 5.3. Link it right after bootstrap.min.css on every tool page:
+ *   <link rel="stylesheet" href="../common/theme.css" />
+ * Keep this small: only fixes that every tool should get. Tool-specific styles stay in the tool.
+ */
+
+/*
+ * Dark mode contrast. Bootstrap keeps the light-mode brand colours (#0d6efd, #6c757d, #198754, #dc3545)
+ * for outline buttons and .text-* utilities in dark mode, which is ~3:1 on the dark body (WCAG AA needs 4.5:1).
+ * Swap in Bootstrap's own dark-mode *-text-emphasis colours. Hover / active states keep their solid fills.
+ */
+[data-bs-theme="dark"] .btn-outline-primary {
+  --bs-btn-color: var(--bs-primary-text-emphasis);
+}
+[data-bs-theme="dark"] .btn-outline-secondary {
+  --bs-btn-color: var(--bs-secondary-text-emphasis);
+}
+[data-bs-theme="dark"] .btn-outline-success {
+  --bs-btn-color: var(--bs-success-text-emphasis);
+}
+[data-bs-theme="dark"] .btn-outline-danger {
+  --bs-btn-color: var(--bs-danger-text-emphasis);
+}
+[data-bs-theme="dark"] .text-primary {
+  color: var(--bs-primary-text-emphasis) !important;
+}
+[data-bs-theme="dark"] .text-success {
+  color: var(--bs-success-text-emphasis) !important;
+}
+[data-bs-theme="dark"] .text-danger {
+  color: var(--bs-danger-text-emphasis) !important;
+}
+
+/* Typography: avoid one-word last lines in headings and paragraphs (ignored where unsupported) */
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+p {
+  text-wrap: pretty;
+}

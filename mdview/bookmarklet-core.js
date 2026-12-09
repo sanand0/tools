@@ -1,7 +1,7 @@
 // @ts-check
 
 export const CDN = {
-  marked: "https://cdn.jsdelivr.net/npm/marked@16.4.0/lib/marked.umd.js",
+  marked: "https://cdn.jsdelivr.net/npm/marked@18/lib/marked.umd.js",
   highlight: "https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/highlight.min.js",
   highlightCss: "https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/styles/github-dark.min.css",
 };

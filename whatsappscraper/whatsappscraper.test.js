@@ -1,3 +1,6 @@
+// Fixture timestamps are local wall-clock times; expectations were written for UTC
+process.env.TZ = "UTC";
+
 import {
   afterAll,
   afterEach,

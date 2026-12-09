@@ -1,4 +1,4 @@
-import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html/+esm";
+import { html, render } from "https://cdn.jsdelivr.net/npm/lit-html@3/+esm";
 import { bootstrapAlert } from "https://cdn.jsdelivr.net/npm/bootstrap-alert@1";
 
 const $transcript = document.querySelector("#transcript");

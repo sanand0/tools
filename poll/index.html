@@ -5,8 +5,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Live Poll</title>
+  <meta name="description" content="Run live audience polls: participants scan a QR code to vote from their phones, and the presenter reveals results and saves them to a TSV file." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20fill%3D%22oklch(0.55%200.2%20150)%22%20rx%3D%2212%22%2F%3E%3Crect%20x%3D%2212%22%20y%3D%2236%22%20width%3D%2210%22%20height%3D%2216%22%20fill%3D%22%23fff%22%2F%3E%3Crect%20x%3D%2227%22%20y%3D%2216%22%20width%3D%2210%22%20height%3D%2236%22%20fill%3D%22%23fff%22%2F%3E%3Crect%20x%3D%2242%22%20y%3D%2226%22%20width%3D%2210%22%20height%3D%2226%22%20fill%3D%22%23fff%22%2F%3E%3C%2Fsvg%3E" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous" />
+  <link rel="stylesheet" href="../common/theme.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.css" crossorigin="anonymous" />
   <style>
     .question-input { font-size: clamp(2rem, 4.5vw, 4.5rem); font-weight: 700; line-height: 1.15; resize: none; overflow: hidden; border: 0; border-bottom: 2px dashed var(--bs-border-color); border-radius: 0; background: transparent; padding: .25rem 0 }
@@ -27,8 +29,8 @@
 
 <body>
   <nav class="navbar navbar-expand-lg bg-body-tertiary mb-4" data-bs-theme="dark">
-    <div class="container">
-      <a class="navbar-brand d-flex align-items-center" href="../">
+    <div class="container flex-nowrap">
+      <a class="navbar-brand text-truncate" href="../">
         <i class="bi bi-bar-chart-fill me-2"></i>
         Live Poll
       </a>
@@ -54,7 +56,7 @@
         <div class="card mb-4">
           <div class="card-body">
             <h2 class="h5">Present</h2>
-            <p class="text-secondary">Creates a room whose presenter controls work only in this browser.</p>
+            <p class="text-body-secondary">Creates a room whose presenter controls work only in this browser.</p>
             <label for="seed" class="form-label">Questions (optional)</label>
             <textarea id="seed" class="form-control font-monospace mb-2" rows="6" placeholder="- Your question&#10;  - Yes&#10;  - No&#10;- Another question&#10;  - Option A&#10;  - Option B"></textarea>
             <p class="form-text mb-3">Paste a Markdown list to prepare questions before the room opens. You can jump between them later.</p>
@@ -85,7 +87,7 @@
           <div class="vr mx-1"></div>
           <button class="btn btn-outline-secondary" id="pick-file" title="Update an existing TSV"><i class="bi bi-file-earmark-spreadsheet me-1"></i><span>Open TSV…</span></button>
           <input type="file" id="import-file" accept=".tsv,text/tab-separated-values" hidden />
-          <span class="small text-secondary" id="file-status">No file chosen</span>
+          <span class="small text-body-secondary" id="file-status">No file chosen</span>
           <span class="spinner-border spinner-border-sm" id="saving" role="status" hidden><span class="visually-hidden">Saving…</span></span>
         </div>
         <div id="new-failed"></div>
@@ -99,8 +101,8 @@
         <div id="choices" class="d-flex flex-column gap-3 mb-3"></div>
         <button class="btn btn-outline-secondary mb-4" id="add-choice"><i class="bi bi-plus-circle me-1"></i>Add choice</button>
         <div class="d-flex flex-wrap gap-5 align-items-end">
-          <div><div class="tally" id="tally">0 / 0</div><div class="text-secondary">responded</div></div>
-          <div class="text-secondary small" id="voting-state"></div>
+          <div><div class="tally" id="tally">0 / 0</div><div class="text-body-secondary">responded</div></div>
+          <div class="text-body-secondary small" id="voting-state"></div>
         </div>
       </div>
       <div class="col-lg-4">
@@ -119,11 +121,11 @@
         <div class="participant-question mb-4" id="p-question"></div>
         <div class="alert alert-warning" id="p-revote" hidden><i class="bi bi-exclamation-triangle me-2"></i>The choice you picked was removed. Please vote again.</div>
         <div class="d-grid gap-3 mb-4" id="p-choices"></div>
-        <div class="d-flex justify-content-between align-items-center text-secondary">
+        <div class="d-flex justify-content-between align-items-center text-body-secondary">
           <span id="p-mine"></span>
           <span><strong class="fs-4" id="p-tally">0 / 0</strong> responded</span>
         </div>
-        <div class="text-center mt-5 text-secondary small">
+        <div class="text-center mt-5 text-body-secondary small">
           <div class="qr-small mb-1" id="p-qr"></div>
           Room <span class="font-monospace" id="p-room"></span>
         </div>

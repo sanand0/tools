@@ -1,5 +1,5 @@
 import { asyncLLM } from "https://cdn.jsdelivr.net/npm/asyncllm@2";
-import { Marked } from "https://cdn.jsdelivr.net/npm/marked@13/+esm";
+import { Marked } from "https://cdn.jsdelivr.net/npm/marked@18/+esm";
 import { default as html2canvas } from "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.esm.js";
 import pptxgenjs from "https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/+esm";
 import { openaiConfig } from "https://cdn.jsdelivr.net/npm/bootstrap-llm-provider@1";
@@ -138,7 +138,7 @@ function renderPresets(value) {
     return;
   }
   const label = document.createElement("span");
-  label.className = "text-secondary small fw-semibold me-1";
+  label.className = "text-body-secondary small fw-semibold me-1";
   label.textContent = "Examples";
   $sampleContainer.replaceChildren(
     label,
