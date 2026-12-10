@@ -1,5 +1,42 @@
 # Prompts
 
+## Faster on mobile, 10 Dec 2026
+
+<!--
+cd ~/code/tools/
+claude --model opus --effort high
+-->
+
+I've connected my Redmi Note via USB and enabled USB debugging.
+The music/ app (installed as a PWA) is still slow to start playing the first song after offloading, i.e. when opening for the first time and giving permissions. What's taking the time? How can we speed it up?
+Playing any song feels a little bit slow. Why is that?
+It also stops after a few songs - especially if I keep the phone locked. Why is that? (I won't let Edge use more battery, so if this is hard to fix, that's OK.)
+adb and other tools are available. Use them to investigate and optimise.
+
+---
+
+I'd rather you tested out by clicking on the "Music" shortcut on my home screen.
+---
+
+Did the lock test complete? It's past 3:29... do you need me to do anything?
+---
+
+Unlocked phone and left it on the home screen.
+---
+
+Feel free to deploy - if you need to, and when you're reasonably sure you have it right, to avoid too many commits. In any case, I'd like to have a single commit for this fix - so you can use a different branch or force-push or whatever. Keep in mind that I'll be using it on my laptops as a PWA as well (e.g. it's installed and running now on graphene), so make sure nothing degrades their performance.
+---
+
+Unlocked the phone and Edge (playing the Music app) is on screen.
+---
+
+Oops - I manually unlocked it and locked it again. Not sure if that messes up anything...?
+---
+
+Done
+
+<!-- claude --resume 85bf7995-0f36-44c7-9ce0-ba9b0f1d4d12 -->
+
 ## Fast mobile reconnect, 29 Nov 2026
 
 <!-- Optimize music reconnection parsing: https://chatgpt.com/c/6b0c0494-5ad4-83ec-adec-473b4148b6a6 (Sun 29 Nov 2026, 6:55 PM SGT) -->

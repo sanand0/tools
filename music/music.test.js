@@ -576,6 +576,60 @@ describe("music player integration", () => {
     expect(audio.paused).toBe(false);
   });
 
+  it("reuses scanned root-file handles instead of name lookups for history and queue", async () => {
+    // Android lists the whole folder for each name lookup (~1.7 s for 1,400 files).
+    await connect();
+    nativeAudio();
+    const lookups = vi.spyOn(root, "getFileHandle");
+    await window.music.control({ action: "play-track", track: "Tamil/Chandramukhi.mp3" });
+    await waitFor(() => history.text.includes("Chandramukhi.mp3"));
+    await window.music.control({ action: "play-track", track: "Tamil/Second.ogg" });
+    await waitFor(() => history.text.includes("Second.ogg"));
+    const names = lookups.mock.calls.map(([name]) => name);
+    expect(names).not.toContain("music-history.tsv");
+    // queue.tsv did not exist at scan time: one lookup creates it, later saves reuse it.
+    expect(names.filter((name) => name === "queue.tsv")).toHaveLength(1);
+  });
+
+  it("bridges hidden song changes with silence and updates Media Session position on events only", async () => {
+    await connect();
+    const audio = nativeAudio();
+    // Element-aware media mocks: the silent bridge is a second <audio>.
+    const play = window.HTMLMediaElement.prototype.play.mockImplementation(async function () {
+      if (this !== audio) return;
+      audio.paused = false;
+      audio.ended = false;
+      audio.dispatchEvent(new window.Event("playing"));
+    });
+    const pause = window.HTMLMediaElement.prototype.pause.mockImplementation(function () {
+      if (this !== audio) return;
+      audio.paused = true;
+      audio.dispatchEvent(new window.Event("pause"));
+    });
+    const bridged = (spy) => spy.mock.contexts.filter((element) => element !== audio).length;
+    await window.music.playM3U("New.m3u");
+    const positions = mediaSession.setPositionState.mock.calls.length;
+    audio.currentTime = 238;
+    audio.dispatchEvent(new window.Event("timeupdate"));
+    expect(document.querySelector("#position-label").textContent).toBe("3:58");
+    expect(mediaSession.setPositionState.mock.calls.length).toBe(positions);
+    expect(bridged(play)).toBe(0); // Visible pages never need the bridge.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    audio.dispatchEvent(new window.Event("timeupdate"));
+    expect(bridged(play)).toBe(1);
+    audio.ended = true;
+    audio.paused = true;
+    audio.dispatchEvent(new window.Event("pause"));
+    expect(mediaSession.playbackState).toBe("playing");
+    audio.dispatchEvent(new window.Event("ended"));
+    await waitFor(() => window.music.getState().current === "Tamil/Second.ogg");
+    expect(bridged(pause)).toBe(1);
+    // Nothing follows the last song, so its end is not bridged.
+    audio.currentTime = 238;
+    audio.dispatchEvent(new window.Event("timeupdate"));
+    expect(bridged(play)).toBe(1);
+  });
+
   it("synchronizes Media Session with native audio events and clears stale state", async () => {
     await connect();
     const audio = nativeAudio();
@@ -961,7 +1015,11 @@ describe("music player integration", () => {
     await window.music.control({ action: "reconnect" });
     expect(entries).not.toHaveBeenCalled();
     expect(window.music.find("")).toHaveLength(2);
+    // The walk waits for playback: on Android it stalls a starting song's file open.
     await new Promise((resolve) => setTimeout(resolve, 1100));
+    expect(entries).not.toHaveBeenCalled();
+    document.querySelector("#audio").dispatchEvent(new window.Event("playing"));
+    await new Promise((resolve) => setTimeout(resolve, 2100));
     await waitFor(() => window.music.find("").length === 3);
     expect(entries).toHaveBeenCalled();
     expect(window.music.getTrack("Tamil/Added.mp3").name).toBe("Added.mp3");

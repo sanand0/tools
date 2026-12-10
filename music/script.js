@@ -148,7 +148,16 @@ let objectURL,
   queueWrites = Promise.resolve(),
   queueDirty = false,
   commands = Promise.resolve(),
-  pendingPlaylist;
+  pendingPlaylist,
+  prefetched = null;
+// Android serializes storage-provider reads, so a background scan's reads can
+// delay a starting song by seconds. It pauses while a track loads (up to 5 s).
+let trackLoadingSince = 0;
+const settleTrackLoad = () => (trackLoadingSince = 0);
+async function trackLoaded() {
+  while (trackLoadingSince && Date.now() - trackLoadingSince < 5000)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+}
 let queueDrag,
   contextCommands = [],
   contextOrigin;
@@ -622,7 +631,53 @@ async function connect(change = false) {
     await playM3U(pending);
   }
 }
-// Only the root handle is needed to reopen cached tracks. No per-song IPC until play.
+// Android exposes folders through its storage provider, where every name lookup
+// lists the whole directory: ~1.7 s per getFileHandle in a 1,400-file root, but
+// ~0.1 s to open a handle already in hand. So keep the handles a scan returns
+// (in memory and in the snapshot) and look names up only as a fallback.
+const rootHandles = new WeakMap();
+const ROOT_FILES = new Set(["queue.tsv", "music-history.tsv", "errors.tsv"]);
+async function withRootFile(folder, name, use, create = false) {
+  const cache = rootHandles.get(folder) ?? new Map();
+  rootHandles.set(folder, cache);
+  const cached = cache.get(name);
+  if (cached) {
+    try {
+      return await use(cached);
+    } catch (error) {
+      // A deleted or replaced file: forget the handle and look it up again.
+      if (error.name !== "NotFoundError") throw error;
+      cache.delete(name);
+    }
+  }
+  const handle = await folder.getFileHandle(name, { create });
+  cache.set(name, handle);
+  return use(handle);
+}
+function rememberRootFiles(folder, files = {}) {
+  const cache = rootHandles.get(folder) ?? new Map();
+  rootHandles.set(folder, cache);
+  for (const [name, handle] of Object.entries(files)) cache.set(name, handle);
+}
+const isNativeHandle = (handle) =>
+  !!globalThis.FileSystemFileHandle && handle instanceof FileSystemFileHandle;
+// Prefer a stored native handle; fall back to a path lookup if it is missing
+// or stale. Handles load separately so they never delay showing the library.
+function storedHandle(handles, folder, path) {
+  return {
+    async getFile() {
+      const handle = (await handles())?.get?.(path);
+      if (isNativeHandle(handle)) {
+        try {
+          return await handle.getFile();
+        } catch (error) {
+          if (["NotAllowedError", "SecurityError"].includes(error.name)) throw error;
+        }
+      }
+      return pathHandle(folder, path).getFile();
+    },
+  };
+}
 function pathHandle(folder, path) {
   return {
     async getFile() {
@@ -640,9 +695,15 @@ let snapshotMemory;
 async function loadSnapshot(folder) {
   try {
     const snapshot = snapshotMemory ?? await savedFolder(undefined, "catalog");
-    if (snapshot?.version !== 1 || !(await folder.isSameEntry(snapshot.folder))) return;
+    if (snapshot?.version !== 2 || !(await folder.isSameEntry(snapshot.folder))) return;
+    rememberRootFiles(folder, snapshot.rootFiles);
+    // Decoding ~1,500 handles takes the main thread for a while: never during
+    // reconnect. Load on first use, or warm up once the page is idle.
+    let stored = snapshot.handles;
+    const handles = () => (stored ??= savedFolder(undefined, "handles").catch(() => null));
+    if (!stored) setTimeout(handles, 3000);
     const tracks = snapshot.tracks.map((track) => ({
-      ...track, handle: pathHandle(folder, track.path),
+      ...track, handle: storedHandle(handles, folder, track.path),
     }));
     const byPath = new Map(tracks.map((track) => [track.path, track]));
     return {
@@ -653,30 +714,45 @@ async function loadSnapshot(folder) {
         tracks: playlist.tracks.map((path) => byPath.get(path)),
       })),
       catalog: snapshot.catalog,
+      stamps: snapshot.stamps,
+      rootFiles: snapshot.rootFiles,
       skipped: [],
     };
   } catch {
     // Unsupported/evicted IndexedDB or a different folder: use a live scan.
   }
 }
-function cacheLibrary(folder, { tracks, playlists, catalog }) {
+function cacheLibrary(folder, { tracks, playlists, catalog, stamps, rootFiles }) {
   const snapshot = {
-    version: 1,
+    version: 2,
     folder,
     catalog,
+    stamps,
+    // Native handles are structured-cloneable; path wrappers are not.
+    rootFiles: Object.fromEntries(
+      Object.entries(rootFiles ?? {}).filter(([, handle]) => isNativeHandle(handle)),
+    ),
     tracks: tracks.map(({ handle, ...track }) => track),
     playlists: playlists.map(({ handle, tracks, ...playlist }) => ({
       ...playlist, tracks: tracks.map((track) => track.path),
     })),
   };
-  snapshotMemory = snapshot;
+  // Keyed by path in a separate record: decoding ~1,500 handles costs more than
+  // the rest of the snapshot, and a stale or missing entry just falls back.
+  const handles = new Map(
+    tracks.flatMap(({ path, handle }) => (isNativeHandle(handle) ? [[path, handle]] : [])),
+  );
+  snapshotMemory = { ...snapshot, handles };
   snapshotWrite = snapshotWrite
     .then(() => savedFolder(snapshot, "catalog"))
+    // Encoding the handles also blocks the main thread: do it after the UI settles.
+    .then(() => handles.size && new Promise((resolve) => setTimeout(resolve, 2000)))
+    .then(() => handles.size && savedFolder(handles, "handles"))
     .catch(() => {});
 }
 async function readText(folder, path, skipped) {
   try {
-    return await (await (await folder.getFileHandle(path)).getFile()).text();
+    return await withRootFile(folder, path, async (handle) => (await handle.getFile()).text());
   } catch (error) {
     if (error.name !== "NotFoundError") skipped.push(path + ": " + error.message);
     return "";
@@ -684,6 +760,7 @@ async function readText(folder, path, skipped) {
 }
 async function scanLibrary(folder, previous) {
   const files = [], playlists = [], sidecars = [], skipped = [];
+  const rootFiles = {}, stamps = {};
   let catalog = "";
   async function walk(directory, parent = "") {
     for await (const [name, handle] of directory.entries()) {
@@ -694,20 +771,31 @@ async function scanLibrary(folder, previous) {
           files.push({ id: path, path, name, handle });
         else if (/\.m3u8?$/i.test(name) || path === "musicdump.csv")
           sidecars.push({ path, handle });
+        else if (!parent && ROOT_FILES.has(name)) rootFiles[name] = handle;
       } catch (error) {
         skipped.push(path + ": " + error.message);
       }
     }
   }
   await walk(folder);
-  // Bound parallel file reads instead of paying a storage round trip per M3U.
+  rememberRootFiles(folder, rootFiles);
+  // Unchanged sidecars (same modified time and size) reuse the snapshot's text:
+  // each read is a slow storage-provider round trip on Android.
+  const oldPlaylists = new Map(previous?.playlists.map((playlist) => [playlist.path, playlist]));
+  const oldText = (path) => path === "musicdump.csv" ? previous?.catalog : oldPlaylists.get(path)?.text;
+  // Two readers suffice: Android serializes these reads anyway.
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(8, sidecars.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(2, sidecars.length) }, async () => {
     while (next < sidecars.length) {
       const { path, handle } = sidecars[next++];
       try {
+        // Only background reconciliation (with a previous library) yields.
+        if (previous) await trackLoaded();
         const file = await handle.getFile();
-        const text = await file.text();
+        stamps[path] = `${file.lastModified}:${file.size}`;
+        const text = previous?.stamps?.[path] === stamps[path] && oldText(path) != null
+          ? oldText(path)
+          : await file.text();
         if (path === "musicdump.csv") catalog = text;
         else playlists.push({ path, handle, modified: file.lastModified, text });
       } catch (error) {
@@ -740,6 +828,8 @@ async function scanLibrary(folder, previous) {
       .map((playlist) => ({
         ...playlist, ...resolveM3U(playlist.text, playlist.path, tracks, folder.name),
       })),
+    stamps,
+    rootFiles,
     skipped,
   };
 }
@@ -829,8 +919,10 @@ async function refresh({ cached = false } = {}) {
     if (library !== snapshot) cacheLibrary(folder, library);
     else {
       // Reconcile additions/deletions/metadata without blocking Play or
-      // rereading a queue the user may have changed since reconnect.
-      setTimeout(async () => {
+      // rereading a queue the user may have changed since reconnect. On
+      // Android the folder walk stalls file opens for seconds, so wait until
+      // the first song is playing (or a quiet 15 s) before walking.
+      afterFirstPlay(async () => {
         if (generation !== scanGeneration || folder !== state.folder) return;
         try {
           const fresh = await scanLibrary(folder, snapshot);
@@ -854,13 +946,78 @@ async function refresh({ cached = false } = {}) {
           if (generation === scanGeneration && folder === state.folder)
             report("Library refresh failed: " + error.message);
         }
-      }, 1000);
+      });
     }
   } finally {
     if (generation === scanGeneration) $("busy").hidden = true;
   }
 }
+function afterFirstPlay(task) {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(fallback);
+    audio.removeEventListener("playing", onPlaying);
+    task();
+  };
+  const onPlaying = () => setTimeout(run, 2000);
+  const fallback = setTimeout(run, audio.paused ? 15000 : 2000);
+  audio.addEventListener("playing", onPlaying);
+}
+// Android Edge stops its media foreground service whenever playback pauses,
+// including the instant one song ends and the next starts. With the screen off
+// Android refuses to restart it, and the next song is soon paused or the
+// browser frozen. So while the page is hidden, a silent clip plays across each
+// song change to keep the media session playing. It is at least 5 s long
+// (Chrome ignores shorter media) and plays only in a song's last 3 s.
+let bridge,
+  bridgeSince = 0;
+function silentWav(seconds = 6, rate = 8000) {
+  const bytes = new Uint8Array(44 + seconds * rate).fill(128, 44);
+  const view = new DataView(bytes.buffer);
+  const text = (offset, value) =>
+    [...value].forEach((char, i) => (bytes[offset + i] = char.charCodeAt(0)));
+  text(0, "RIFF");
+  view.setUint32(4, bytes.length - 8, true);
+  text(8, "WAVEfmt ");
+  for (const [offset, value, size] of [
+    [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate, 4], [32, 1, 2], [34, 8, 2],
+  ])
+    view[size === 4 ? "setUint32" : "setUint16"](offset, value, true);
+  text(36, "data");
+  view.setUint32(40, seconds * rate, true);
+  return new Blob([bytes], { type: "audio/wav" });
+}
+function startBridge() {
+  if (!bridge) {
+    bridge = Object.assign(new Audio(URL.createObjectURL(silentWav())), { loop: true });
+    // Its own ticks enforce the time limit if the next song never starts.
+    bridge.addEventListener("timeupdate", updateBridge);
+  }
+  if (bridgeSince) return;
+  bridgeSince = Date.now();
+  bridge.play()?.catch?.(() => (bridgeSince = 0));
+}
+function stopBridge() {
+  if (!bridgeSince) return;
+  bridgeSince = 0;
+  bridge.pause();
+}
+function updateBridge() {
+  const remaining = (audio.duration - audio.currentTime) / (audio.playbackRate || 1);
+  const following = state.repeat !== "off" || queueIndex() + 1 < state.queue.length;
+  if (
+    document.visibilityState === "hidden" &&
+    !audio.paused &&
+    following &&
+    remaining < 3
+  )
+    startBridge();
+  else if (bridgeSince && Date.now() - bridgeSince > 15000) stopBridge();
+}
 function stopCurrent() {
+  stopBridge();
   rememberPosition();
   playbackToken++;
   audio.pause();
@@ -876,9 +1033,8 @@ function stopCurrent() {
 async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
   let text;
   try {
-    text = await (
-      await (await folder.getFileHandle("queue.tsv")).getFile()
-    ).text();
+    text = await withRootFile(folder, "queue.tsv", async (handle) =>
+      (await handle.getFile()).text());
   } catch (error) {
     if (error.name !== "NotFoundError")
       skipped.push(`queue.tsv: ${error.message}`);
@@ -970,15 +1126,16 @@ function saveQueue() {
         throw new Error(
           "Choose/reconnect your Music folder to save this queue.",
         );
-      const handle = await folder.getFileHandle("queue.tsv", { create: true });
-      const writer = await handle.createWritable();
-      try {
-        await writer.write(text);
-        await writer.close();
-      } catch (error) {
-        await writer.abort?.();
-        throw error;
-      }
+      await withRootFile(folder, "queue.tsv", async (handle) => {
+        const writer = await handle.createWritable();
+        try {
+          await writer.write(text);
+          await writer.close();
+        } catch (error) {
+          await writer.abort?.();
+          throw error;
+        }
+      }, true);
       if (outside)
         report(
           `${outside} song(s) outside the Music folder remain in this session only; queue.tsv saves folder-relative paths.`,
@@ -1006,26 +1163,25 @@ function logStart(start) {
         throw new Error(
           "Choose/reconnect Music Folder to write music-history.tsv. This play remains in session history.",
         );
-      const handle = await folder.getFileHandle("music-history.tsv", {
-        create: true,
-      });
-      const file = await handle.getFile();
-      // Preserve the old bytes, including other tools' entries; position uses byte size, not string length.
-      const writer = await handle.createWritable({ keepExistingData: true });
-      try {
-        const tail = file.size ? await file.slice(-1).text() : "\n";
-        const filename = entry.filename.replace(/[\t\r\n]/g, " ");
-        await writer.write({
-          type: "write",
-          position: file.size,
-          data: `${tail === "\n" ? "" : "\n"}${entry.timestamp}\t${filename}\tmusic-tool\n`,
-        });
-        await writer.close();
-        entry.unwritten = false;
-      } catch (error) {
-        await writer.abort?.();
-        throw error;
-      }
+      await withRootFile(folder, "music-history.tsv", async (handle) => {
+        const file = await handle.getFile();
+        // Preserve the old bytes, including other tools' entries; position uses byte size, not string length.
+        const writer = await handle.createWritable({ keepExistingData: true });
+        try {
+          const tail = file.size ? await file.slice(-1).text() : "\n";
+          const filename = entry.filename.replace(/[\t\r\n]/g, " ");
+          await writer.write({
+            type: "write",
+            position: file.size,
+            data: `${tail === "\n" ? "" : "\n"}${entry.timestamp}\t${filename}\tmusic-tool\n`,
+          });
+          await writer.close();
+          entry.unwritten = false;
+        } catch (error) {
+          await writer.abort?.();
+          throw error;
+        }
+      }, true);
     })
     .catch((error) =>
       report(`History not saved: ${error.message}. Playback continues.`),
@@ -1040,7 +1196,11 @@ async function startTrack(
       "Track is unavailable. Refresh the library or reconnect your folder.",
     );
   const token = ++playbackToken;
-  const file = await track.handle.getFile();
+  // A file opened while the previous song played shortens the silent gap,
+  // which is when a locked phone may suspend background media.
+  const ready = prefetched?.track === track ? await prefetched.file : null;
+  prefetched = null;
+  const file = ready ?? (await track.handle.getFile());
   if (token !== playbackToken) return;
   rememberPosition();
   for (const [id, point] of resumePositions)
@@ -1067,6 +1227,7 @@ async function startTrack(
     resume: position,
   };
   queueDirty = true;
+  trackLoadingSince = Date.now();
   audio.src = objectURL;
   audio.currentTime = position;
   audio.preservesPitch = true;
@@ -1082,12 +1243,24 @@ async function startTrack(
   try {
     await audio.play();
   } catch (error) {
+    settleTrackLoad();
     if (error.name === "NotSupportedError") recoverDecodeError(error.message);
     else
       report(
         `Cannot play ${track.name}: ${error.name === "NotAllowedError" ? "autoplay was blocked. Click Play to start." : error.message + ". This file may be missing or use an unsupported format."}`,
       );
   }
+}
+function prefetchNext() {
+  const position = queueIndex() + 1;
+  const entry =
+    state.repeat === "one"
+      ? null
+      : (state.queue[position] ?? (state.repeat === "all" ? state.queue[0] : null));
+  const track = entry?.track;
+  prefetched = track?.handle
+    ? { track, file: track.handle.getFile().catch(() => null) }
+    : null;
 }
 function findSimilarTracks(seed, options) {
   const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
@@ -1144,6 +1317,7 @@ async function next(ended = false, failed = false) {
     }
   }
   audio.pause();
+  stopBridge();
   if (skipped.length)
     report(
       `No queued files could be opened. Skipped ${skipped.length} tracks: ${skipped.slice(0, 3).join("; ")}. Refresh or reconnect your library.`,
@@ -2124,17 +2298,21 @@ audio.addEventListener("play", () => {
   } else mediaPosition();
 });
 audio.addEventListener("playing", () => {
+  settleTrackLoad();
+  stopBridge();
   if (activeStart?.completed) return;
   if (activeStart && !activeStart.logged) {
     activeStart.logged = true;
     logStart(activeStart);
     rememberPosition();
+    prefetchNext();
   }
   renderPlayer();
   notify();
   mediaPosition();
 });
 audio.addEventListener("pause", () => {
+  if (!audio.ended) stopBridge();
   rememberPosition();
   renderPlayer();
   notify();
@@ -2160,24 +2338,25 @@ function recoverDecodeError(
     .then(async () => {
       if (!start.folder)
         throw new Error("Choose/reconnect Music Folder to write errors.tsv.");
-      const handle = await start.folder.getFileHandle("errors.tsv", { create: true });
-      const file = await handle.getFile();
-      const writer = await handle.createWritable({ keepExistingData: true });
-      try {
-        const tail = file.size ? await file.slice(-1).text() : "\n";
-        const line = [timestamp, start.track.path, message]
-          .map((value) => value.replace(/[\t\r\n]/g, " "))
-          .join("\t");
-        await writer.write({
-          type: "write",
-          position: file.size,
-          data: `${tail === "\n" ? "" : "\n"}${line}\n`,
-        });
-        await writer.close();
-      } catch (error) {
-        await writer.abort?.();
-        throw error;
-      }
+      await withRootFile(start.folder, "errors.tsv", async (handle) => {
+        const file = await handle.getFile();
+        const writer = await handle.createWritable({ keepExistingData: true });
+        try {
+          const tail = file.size ? await file.slice(-1).text() : "\n";
+          const line = [timestamp, start.track.path, message]
+            .map((value) => value.replace(/[\t\r\n]/g, " "))
+            .join("\t");
+          await writer.write({
+            type: "write",
+            position: file.size,
+            data: `${tail === "\n" ? "" : "\n"}${line}\n`,
+          });
+          await writer.close();
+        } catch (error) {
+          await writer.abort?.();
+          throw error;
+        }
+      }, true);
     })
     .catch((error) => report(`Error not saved: ${error.message}`));
   setTimeout(() => {
@@ -2185,8 +2364,16 @@ function recoverDecodeError(
       control({ action: "next", ended: true, failedStart: start });
   }, 1000);
 }
-audio.addEventListener("error", () => recoverDecodeError());
-audio.addEventListener("timeupdate", mediaPosition);
+audio.addEventListener("error", () => {
+  settleTrackLoad();
+  recoverDecodeError();
+});
+// The OS extrapolates Media Session position from rate; updating it on every
+// timeupdate rebuilt Android's media notification twice a second.
+audio.addEventListener("timeupdate", () => {
+  mediaPosition(false);
+  updateBridge();
+});
 audio.addEventListener("durationchange", mediaPosition);
 audio.addEventListener("emptied", mediaPosition);
 audio.addEventListener("seeked", () => {
@@ -2231,7 +2418,7 @@ audio.addEventListener("volumechange", () => {
   }
 });
 
-function mediaPosition() {
+function mediaPosition(updateSession = true) {
   const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
   $("position").max = duration;
   $("position").disabled = !duration || !state.current;
@@ -2242,7 +2429,7 @@ function mediaPosition() {
     "aria-valuetext",
     `${$("position-label").textContent} of ${$("duration-label").textContent}`,
   );
-  if (!navigator.mediaSession) return;
+  if (!navigator.mediaSession || !updateSession) return;
   const session = navigator.mediaSession;
   if (!state.current) session.metadata = null;
   else if (
@@ -2257,7 +2444,7 @@ function mediaPosition() {
       album: state.current.album || "",
     });
   session.playbackState = state.current
-    ? audio.paused || audio.ended
+    ? (audio.paused || audio.ended) && !bridgeSince
       ? "paused"
       : "playing"
     : "none";
