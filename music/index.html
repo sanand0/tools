@@ -14,7 +14,7 @@
  Queue: music.control({action:'move-queue',index:2,to:'top'}); play-queue/remove-queue use {index}.
  Folder picking / permission requests require a genuine user click; automation cannot grant folder access. -->
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="music-app-version" content="1" />
+    <meta name="music-app-version" content="2" />
     <meta name="theme-color" content="#141b20" />
     <title>Music · Your files, your listening</title>
     <meta name="description" content="Play your local music files and M3U playlists offline with ranked search, global media controls, continuous queue and listening history." />
@@ -485,7 +485,7 @@ music.getState(); music.getQueue(); music.getHistory({limit:20}); music.getEvent
         browser playbackRate. Unsupported speeds or codecs show an error.
       </p>
       <h3>Listening events</h3>
-      <p class="small muted">Events are saved beside music-history.tsv as music-events.jsonl. This browser labels itself:</p>
+      <p class="small muted">Events are saved locally and exported in small batches to music-events/ beside music-history.tsv. This browser labels itself:</p>
       <label for="device-name">Device name</label>
       <div class="d-flex gap-2 align-items-center mb-3">
         <input id="device-name" class="form-control" maxlength="60" autocomplete="off" />

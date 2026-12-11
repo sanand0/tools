@@ -160,7 +160,7 @@ let deviceName = (() => {
   } catch { /* Optional storage. */ }
   return /Android/i.test(navigator.userAgent) ? "phone" : "laptop";
 })();
-let eventRows = [], pendingEvents = [], lastEventSave = { ms: null, events: null }, sessionEventLogged = false, lastSearchEvent = null, pendingSearch = null, searchTimer = 0, lastSearchResultIds = new Set(), reconnectNeeded = false, pauseCause = null, seekCause = null, visibleCacheSource = null, visibleCacheQuery = null, visibleCache = [];
+let eventRows = [], pendingEvents = new Map(), lastEventSave = { ms: null, events: null }, sessionEventLogged = false, lastSearchEvent = null, pendingSearch = null, searchTimer = 0, lastSearchResultIds = new Set(), reconnectNeeded = false, pauseCause = null, seekCause = null, visibleCacheSource = null, visibleCacheQuery = null, visibleCache = [];
 let objectURL,
   playbackToken = 0,
   activeStart = null,
@@ -639,8 +639,6 @@ async function connect(change = false) {
     state.queue = [];
     stopCurrent();
     state.past = [];
-    eventRows = [];
-    pendingEvents = [];
     resumePositions.clear();
     clearResume();
     state.playlist = "";
@@ -668,42 +666,104 @@ async function connect(change = false) {
 const rootHandles = new WeakMap();
 const ROOT_FILES = new Set(["queue.tsv", "music-history.tsv", "errors.tsv"]);
 ROOT_FILES.add("music-events.jsonl");
+// Persist each event independently, even before folder permission is granted.
+// Retain the last 2,000 exported events for getEvents(); never evict unsent ones.
+const EVENT_PREFIX = "music-event:";
+const eventKey = (id) => EVENT_PREFIX + id;
+function storedEvents() {
+  const rows = new Map();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(EVENT_PREFIX)) {
+        const row = JSON.parse(localStorage.getItem(key));
+        if (row?.event?.id) rows.set(row.event.id, row);
+      }
+    }
+  } catch (error) { console.warn("Cannot read Music event outbox", error); }
+  return rows;
+}
+function rememberEventRows(rows) {
+  eventRows = [...new Map([...eventRows, ...rows].map(event => [event.id, event])).values()]
+    .sort((a, b) => a.time.localeCompare(b.time)).slice(-2000);
+}
+rememberEventRows([...storedEvents().values()].map(row => row.event));
+
 function recordEvent(type, fields = {}) {
   const event = {
-    id: crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    id: crypto.randomUUID?.() || Date.now() + "-" + Math.random().toString(36).slice(2),
     time: new Date().toISOString(), device: deviceName, version: APP_VERSION,
     type, ...fields,
   };
   eventRows.push(event);
   if (eventRows.length > 2000) eventRows = eventRows.slice(-2000);
-  const folder = state.folder;
-  if (!folder) return event;
-  pendingEvents.push(event);
-  // A separate chain: a slow event save must not delay music-history.tsv.
-  if (pendingEvents.length === 1) eventWrites = eventWrites.then(() => saveEvents(folder))
-    .catch((error) => report(`Event log not saved: ${error.message}. Playback continues.`));
+  pendingEvents.set(event.id, event);
+  try {
+    localStorage.setItem(eventKey(event.id), JSON.stringify({ event, exported: false }));
+  } catch (error) {
+    report("Event outbox not saved: " + error.message + ". Will retry while Music stays open.");
+  }
   return event;
 }
-// File System Access has no true append: keepExistingData copies the whole
-// file per save. Events queued while a save runs share the next save, and the
-// first row of each save records the file size and the previous save's cost.
+
+// Export immutable batches, not a growing file. A retry uses the same first ID;
+// if the previous close succeeded, acknowledge the existing batch instead.
 async function saveEvents(folder) {
-  const batch = pendingEvents.splice(0);
-  if (!batch.length || folder !== state.folder) return;
-  const started = performance.now();
-  await withRootFile(folder, "music-events.jsonl", async (handle) => {
+  const stored = storedEvents();
+  for (const [id, row] of stored) {
+    if (row.exported) pendingEvents.delete(id);
+    else pendingEvents.set(id, row.event);
+  }
+  // Recover memory-only events if storage becomes writable again.
+  for (const [id, event] of pendingEvents) {
+    if (!stored.has(id)) {
+      try { localStorage.setItem(eventKey(id), JSON.stringify({ event, exported: false })); }
+      catch { /* Keep the event in memory until it can be exported. */ }
+    }
+  }
+  if (!folder || folder !== state.folder || !pendingEvents.size) return;
+  const directory = await folder.getDirectoryHandle("music-events", { create: true });
+  while (pendingEvents.size && folder === state.folder) {
+    const started = performance.now();
+    const batch = [...pendingEvents.values()].sort((a, b) => a.time.localeCompare(b.time) || a.id.localeCompare(b.id)).slice(0, 100);
+    const name = batch[0].time.slice(0, 10) + "-" + batch[0].id + ".jsonl";
+    const handle = await directory.getFileHandle(name, { create: true });
     const file = await handle.getFile();
-    Object.assign(batch[0], { log_bytes_before: file.size, prev_save_ms: lastEventSave.ms, prev_save_events: lastEventSave.events });
-    const writer = await handle.createWritable({ keepExistingData: true });
-    try {
-      const tail = file.size ? await file.slice(-1).text() : "";
-      const lines = batch.map((event) => `${JSON.stringify(event)}\n`).join("");
-      await writer.write({ type: "write", position: file.size, data: `${file.size && tail !== "\n" ? "\n" : ""}${lines}` });
-      await writer.close();
-    } catch (error) { await writer.abort?.(); throw error; }
-  }, true);
-  lastEventSave = { ms: Math.round(performance.now() - started), events: batch.length };
+    let exported = batch;
+    if (file.size) {
+      exported = (await file.text()).trim().split("\n").map(JSON.parse);
+      if (exported[0]?.id !== batch[0].id || exported.some(event => !event.id))
+        throw new Error("Invalid existing event batch: " + name);
+    } else {
+      // The metadata is part of this immutable export, not a new event.
+      Object.assign(batch[0], { log_bytes_before: 0, prev_save_ms: lastEventSave.ms, prev_save_events: lastEventSave.events });
+      const writer = await handle.createWritable();
+      try {
+        await writer.write(batch.map(event => JSON.stringify(event) + "\n").join(""));
+        await writer.close();
+      } catch (error) { await writer.abort?.(); throw error; }
+    }
+    for (const event of exported) {
+      pendingEvents.delete(event.id);
+      // If acknowledgement fails, the stored event is still safe and can be retried.
+      try { localStorage.setItem(eventKey(event.id), JSON.stringify({ event, exported: true })); }
+      catch (error) { console.warn("Music event acknowledgement failed", error); }
+    }
+    lastEventSave = { ms: Math.round(performance.now() - started), events: exported.length };
+  }
+  const recent = [...storedEvents().values()].filter(row => row.exported)
+    .sort((a, b) => b.event.time.localeCompare(a.event.time));
+  for (const { event } of recent.slice(2000)) localStorage.removeItem(eventKey(event.id));
 }
+function flushEvents() {
+  const folder = state.folder;
+  eventWrites = eventWrites.then(() => navigator.locks
+    ? navigator.locks.request("music-event-export", () => saveEvents(folder))
+    : saveEvents(folder))
+    .catch(error => report("Event log not exported: " + error.message + ". Will retry."));
+  return eventWrites;
+}
+setInterval(flushEvents, 60_000);
 function flushSearchEvent() {
   if (!pendingSearch) return lastSearchEvent;
   clearTimeout(searchTimer);
@@ -842,7 +902,9 @@ async function scanLibrary(folder, previous) {
     for await (const [name, handle] of directory.entries()) {
       const path = parent ? parent + "/" + name : name;
       try {
-        if (handle.kind === "directory") await walk(handle, path);
+        if (handle.kind === "directory") {
+          if (path !== "music-events") await walk(handle, path);
+        }
         else if (AUDIO_PATTERN.test(name))
           files.push({ id: path, path, name, handle });
         else if (/\.m3u8?$/i.test(name) || path === "musicdump.csv")
@@ -945,14 +1007,14 @@ async function refresh({ cached = false } = {}) {
     const snapshot = cached ? await loadSnapshot(folder) : null;
     let library = snapshot ?? await scanLibrary(folder);
     if (generation !== scanGeneration || folder !== state.folder) return;
-    await Promise.all([logWrites, queueWrites, eventWrites]);
+    await Promise.all([logWrites, queueWrites]);
     const readHistory = await readText(folder, "music-history.tsv", library.skipped);
     const readEvents = await readText(folder, "music-events.jsonl", library.skipped);
     const loadedEvents = readEvents.split(/\r?\n/).filter(Boolean).flatMap((line) => {
       try { const event = JSON.parse(line); return event?.id ? [event] : []; }
       catch { return []; }
     });
-    eventRows = [...loadedEvents, ...eventRows.filter((event) => !loadedEvents.some((old) => old.id === event.id))].slice(-2000);
+    rememberEventRows(loadedEvents);
     let byPath = new Map(library.tracks.map((track) => [track.path, track]));
     // An externally edited queue may reference newly added files.
     if (!(await readQueue(folder, byPath, library.skipped, !!snapshot))) {
@@ -1002,6 +1064,7 @@ async function refresh({ cached = false } = {}) {
       sessionEventLogged = true;
       recordEvent("session-start", { warmth: SESSION_WARM ? "warm" : "cold", permission_reconnect_needed: reconnectNeeded, snapshot_used: !!snapshot, ms_to_ready: Math.round(performance.now() - SESSION_STARTED_AT), ms_to_load: Math.round(performance.now() - loadStartedAt) });
     }
+    void flushEvents();
     if (library !== snapshot) cacheLibrary(folder, library);
     else {
       // Reconcile additions/deletions/metadata without blocking Play or
@@ -1281,13 +1344,16 @@ async function startTrack(
     throw new Error(
       "Track is unavailable. Refresh the library or reconnect your folder.",
     );
+  const requestedAt = performance.now();
   const requestEvent = recordEvent("play-request", { track: track.name, track_id: track.id, trigger });
   const token = ++playbackToken;
   // A file opened while the previous song played shortens the silent gap,
   // which is when a locked phone may suspend background media.
+  const fileStartedAt = performance.now();
   const ready = prefetched?.track === track ? await prefetched.file : null;
   prefetched = null;
   const file = ready ?? (await track.handle.getFile());
+  const fileAccessMs = Math.round(performance.now() - fileStartedAt);
   if (token !== playbackToken) return;
   rememberPosition();
   for (const [id, point] of resumePositions)
@@ -1313,7 +1379,8 @@ async function startTrack(
     logged: false,
     resume: position,
     requestEvent,
-    requestedAt: performance.now(),
+    requestedAt,
+    fileAccessMs,
   };
   queueDirty = true;
   trackLoadingSince = Date.now();
@@ -1949,6 +2016,7 @@ window.music = {
     (limit > 0 ? state.history.slice(-limit) : [])
       .reverse()
       .map(({ unwritten, ...entry }) => ({ ...entry })),
+  flushEvents,
   getEvents: ({ limit = 100 } = {}) => (limit > 0 ? eventRows.slice(-limit) : []).reverse().map((event) => ({ ...event })),
 };
 window.addEventListener("music-control", (event) => control({ ...event.detail, trigger: "CDP" }));
@@ -2423,7 +2491,7 @@ audio.addEventListener("playing", () => {
   stopBridge();
   if (activeStart?.completed) return;
   if (activeStart && !activeStart.logged) {
-    recordEvent("audible-start", { track: activeStart.track.name, track_id: activeStart.track.id, request_event_id: activeStart.requestEvent?.id, ms_from_request: Math.round(performance.now() - (activeStart.requestedAt ?? performance.now())) });
+    recordEvent("audible-start", { track: activeStart.track.name, track_id: activeStart.track.id, request_event_id: activeStart.requestEvent?.id, ms_file_access: activeStart.fileAccessMs, ms_from_request: Math.round(performance.now() - (activeStart.requestedAt ?? performance.now())) });
     activeStart.logged = true;
     logStart(activeStart);
     rememberPosition();
@@ -2744,7 +2812,8 @@ window.launchQueue?.setConsumer(async ({ files = [] }) => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") flushSearchEvent();
   recordEvent(document.visibilityState === "hidden" ? "page-hidden" : "page-visible");
-  if (document.visibilityState === "hidden") rememberPosition();
+  if (document.visibilityState === "hidden") { rememberPosition(); void flushEvents(); }
+  else void flushEvents();
 });
 window.addEventListener("pagehide", (event) => {
   rememberPosition();

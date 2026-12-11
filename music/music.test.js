@@ -82,6 +82,9 @@ async function loadPlayer({ unsupportedMediaActions = [] } = {}) {
     "utf8",
   );
     const window = page.mainFrame.window;
+  // The real browser exports every minute; tests flush explicitly.
+  const interval = window.setInterval.bind(window);
+  window.setInterval = (fn, ms, ...args) => ms === 60_000 ? 0 : interval(fn, ms, ...args);
   const mediaHandlers = {};
   const mediaSession = {
     metadata: null,
@@ -183,7 +186,12 @@ const directoryHandle = (name, children = []) => {
       children.push(created);
       return created;
     },
-    async getDirectoryHandle(childName) {
+    async getDirectoryHandle(childName, { create = false } = {}) {
+      if (create && !byName.has(childName)) {
+        const directory = directoryHandle(childName);
+        byName.set(childName, directory);
+        children.push(directory);
+      }
       const child = byName.get(childName);
       if (!child || child.kind !== "directory")
         throw new DOMException("Not found", "NotFoundError");
@@ -1397,15 +1405,17 @@ describe("music player integration", () => {
     document.dispatchEvent(new window.Event("visibilitychange"));
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     document.dispatchEvent(new window.Event("visibilitychange"));
-    await waitFor(() => eventFile.text.includes("\"page-hidden\""));
-    const events = eventFile.text.split("\n").filter(Boolean).map(JSON.parse);
-    expect(eventFile.text).not.toContain("\n\n");
+    await window.music.flushEvents();
+    const batches = await root.getDirectoryHandle("music-events");
+    const events = [JSON.parse(eventFile.text), ...batches.children.flatMap(file => file.text.split("\n").filter(Boolean).map(JSON.parse))];
+    expect(eventFile.text).toContain('"type":"prior"');
+    expect(batches.children.every(file => file.text.endsWith("\n"))).toBe(true);
     expect(new Set(events.map(({ id }) => id)).size).toBe(events.length);
     expect(events.every(({ time, device, version }) => time && device && version)).toBe(true);
     expect(events.find(({ type }) => type === "session-start").ms_to_load).toBeGreaterThanOrEqual(0);
     const saves = events.filter((event) => "log_bytes_before" in event);
     expect(saves.length).toBeLessThan(events.length - 1);
-    expect(saves.slice(1).every(({ log_bytes_before, prev_save_ms, prev_save_events }) => log_bytes_before > 0 && prev_save_ms >= 0 && prev_save_events >= 1)).toBe(true);
+    expect(saves.every(({ log_bytes_before }) => log_bytes_before === 0)).toBe(true);
     expect(events.map(({ type }) => type)).toEqual(expect.arrayContaining([
       "session-start", "search", "search-result-play", "play-request", "audible-start", "stall", "seek",
       "prior", "pause", "resume", "skip", "natural-end", "error", "unexpected-stop", "page-hidden", "page-visible",
@@ -1413,6 +1423,42 @@ describe("music player integration", () => {
     expect(history.text).not.toContain("music-events");
     expect(window.music.getEvents({ limit: 2 })).toHaveLength(2);
     expect(window.music.getEvents({ limit: 2 })[0].time >= window.music.getEvents({ limit: 2 })[1].time).toBe(true);
+  });
+
+  it("includes slow file access in request-to-playing latency", async () => {
+    await connect();
+    nativeAudio();
+    const getFile = songs[0].getFile.bind(songs[0]);
+    songs[0].getFile = async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return getFile();
+    };
+    await window.music.control({ action: "play-track", id: "Tamil/Chandramukhi.mp3" });
+    const event = window.music.getEvents().find(event => event.type === "audible-start");
+    expect(event.ms_file_access).toBeGreaterThanOrEqual(40);
+    expect(event.ms_from_request).toBeGreaterThanOrEqual(event.ms_file_access);
+  });
+
+  it("persists events without folder permission and retries failed batch export", async () => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    await window.music.flushEvents();
+    const hidden = window.music.getEvents().find(event => event.type === "page-hidden");
+    expect(JSON.parse(window.localStorage.getItem("music-event:" + hidden.id)).exported).toBe(false);
+    const directory = await root.getDirectoryHandle("music-events", { create: true });
+    const original = directory.getFileHandle.bind(directory);
+    directory.getFileHandle = async () => { throw new Error("Temporary write failure"); };
+    await connect();
+    await window.music.flushEvents();
+    expect(JSON.parse(window.localStorage.getItem("music-event:" + hidden.id)).exported).toBe(false);
+    directory.getFileHandle = original;
+    await window.music.flushEvents();
+    expect(JSON.parse(window.localStorage.getItem("music-event:" + hidden.id)).exported).toBe(true);
+    const files = directory.children.length;
+    const events = directory.children.flatMap(file => file.text.trim().split("\n").map(JSON.parse));
+    expect(events.filter(event => event.id === hidden.id)).toHaveLength(1);
+    await window.music.flushEvents();
+    expect(directory.children).toHaveLength(files);
   });
 
   it("labels play requests with string triggers after M3U and shuffle starts", async () => {
