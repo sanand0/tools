@@ -5,7 +5,7 @@
     <!-- Agent API: window.music.control({action:'forward',seconds:5}); also dispatch
  new CustomEvent('music-control',{detail:{action:'pause'}}) on window.
  music.playM3U('New.m3u',{shuffle:true,repeat:'all'}) == control({action:'play-m3u',path:'New.m3u',shuffle:true,repeat:'all'}).
- music.getState(), getTrack(id), find('rahman 199 spb'), getQueue(), getHistory({limit:20}).
+ music.getState(), getTrack(id), find('rahman 199 spb'), getQueue(), getHistory({limit:20}), getEvents({limit:100}).
  music-state events carry compact state. Track commands use {track:id}; select uses {id}; filter uses {query}.
  Queue persisted as path/status in queue.tsv; getQueue includes played/current/next and getState.queueIndex.
  findSimilar(id), similarity(a,b); play-similar {track:id} adds up to ten immediately after current; {index} adds after that Queue occurrence.
@@ -14,6 +14,7 @@
  Queue: music.control({action:'move-queue',index:2,to:'top'}); play-queue/remove-queue use {index}.
  Folder picking / permission requests require a genuine user click; automation cannot grant folder access. -->
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="music-app-version" content="1" />
     <meta name="theme-color" content="#141b20" />
     <title>Music · Your files, your listening</title>
     <meta name="description" content="Play your local music files and M3U playlists offline with ranked search, global media controls, continuous queue and listening history." />
@@ -470,7 +471,7 @@ music.find('rahman 199 spb'); music.getTrack(id)
 music.findSimilar(id); music.similarity(id, otherId)
 music.control({action: 'play-similar', track: id})
 music.control({action: 'locate-track', track: id})
-music.getState(); music.getQueue(); music.getHistory({limit:20})</pre>
+music.getState(); music.getQueue(); music.getHistory({limit:20}); music.getEvents({limit:100})</pre>
       <p class="small">
         Actions: play, pause, toggle, forward/backward (seconds), seek
         (seconds), next/previous, speed/volume/repeat (value),
@@ -483,6 +484,14 @@ music.getState(); music.getQueue(); music.getHistory({limit:20})</pre>
         shuffle=false, repeat='off'). Volume 0–1 is perceptual; speed uses
         browser playbackRate. Unsupported speeds or codecs show an error.
       </p>
+      <h3>Listening events</h3>
+      <p class="small muted">Events are saved beside music-history.tsv as music-events.jsonl. This browser labels itself:</p>
+      <label for="device-name">Device name</label>
+      <div class="d-flex gap-2 align-items-center mb-3">
+        <input id="device-name" class="form-control" maxlength="60" autocomplete="off" />
+        <button class="btn btn-outline-light" data-action="save-device-name">Save</button>
+      </div>
+      <p id="device-name-status" class="small muted" aria-live="polite"></p>
     </dialog>
     <div
       id="context-menu"

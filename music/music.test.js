@@ -1369,6 +1369,62 @@ describe("music player integration", () => {
     expect(history.text).toMatch(/\t[^\t\n]+\tmusic-tool\n/g);
   });
 
+  it("records append-only session, search and playback diagnostics without changing history", async () => {
+    const eventFile = await root.getFileHandle("music-events.jsonl", { create: true });
+    const seedWriter = await eventFile.createWritable();
+    await seedWriter.write('{"id":"seed","time":"2026-01-01T00:00:00Z","device":"fixture","version":"1","type":"prior"}');
+    await seedWriter.close();
+    await connect();
+    const audio = nativeAudio();
+    await window.music.control({ action: "filter", query: "second" });
+    await window.music.control({ action: "play-track", id: "Tamil/Second.ogg" });
+    audio.dispatchEvent(new window.Event("waiting"));
+    audio.dispatchEvent(new window.Event("playing"));
+    await window.music.control({ action: "seek", seconds: 12 });
+    audio.dispatchEvent(new window.Event("seeked"));
+    await window.music.control({ action: "pause" });
+    await window.music.control({ action: "play" });
+    await window.music.control({ action: "queue-track", id: "Tamil/Chandramukhi.mp3" });
+    await window.music.control({ action: "next" });
+    audio.dispatchEvent(new window.Event("playing"));
+    audio.dispatchEvent(new window.Event("ended"));
+    await window.music.control({ action: "queue-track", id: "Tamil/Chandramukhi.mp3" });
+    await window.music.control({ action: "queue-track", id: "Tamil/Second.ogg" });
+    songs[0].getFile = async () => { throw new Error("synthetic missing song"); };
+    songs[1].getFile = async () => { throw new Error("synthetic missing song"); };
+    await window.music.control({ action: "next" });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    await waitFor(() => eventFile.text.includes("\"page-hidden\""));
+    const events = eventFile.text.split("\n").filter(Boolean).map(JSON.parse);
+    expect(eventFile.text).not.toContain("\n\n");
+    expect(new Set(events.map(({ id }) => id)).size).toBe(events.length);
+    expect(events.every(({ time, device, version }) => time && device && version)).toBe(true);
+    expect(events.find(({ type }) => type === "session-start").ms_to_load).toBeGreaterThanOrEqual(0);
+    const saves = events.filter((event) => "log_bytes_before" in event);
+    expect(saves.length).toBeLessThan(events.length - 1);
+    expect(saves.slice(1).every(({ log_bytes_before, prev_save_ms, prev_save_events }) => log_bytes_before > 0 && prev_save_ms >= 0 && prev_save_events >= 1)).toBe(true);
+    expect(events.map(({ type }) => type)).toEqual(expect.arrayContaining([
+      "session-start", "search", "search-result-play", "play-request", "audible-start", "stall", "seek",
+      "prior", "pause", "resume", "skip", "natural-end", "error", "unexpected-stop", "page-hidden", "page-visible",
+    ]));
+    expect(history.text).not.toContain("music-events");
+    expect(window.music.getEvents({ limit: 2 })).toHaveLength(2);
+    expect(window.music.getEvents({ limit: 2 })[0].time >= window.music.getEvents({ limit: 2 })[1].time).toBe(true);
+  });
+
+  it("labels play requests with string triggers after M3U and shuffle starts", async () => {
+    await connect();
+    await window.music.playM3U("New.m3u");
+    await window.music.control({ action: "next" });
+    await window.music.control({ action: "shuffle-visible" });
+    await window.music.control({ action: "next" });
+    const triggers = window.music.getEvents({ limit: 20 }).filter(({ type }) => type === "play-request").map(({ trigger }) => trigger).reverse();
+    expect(triggers).toEqual(["M3U", "next", "shuffle", "next"]);
+  });
+
   it("replays repeat-one as a new start and repeat-all cycles in playlist order", async () => {
     await connect();
     await window.music.playM3U("New.m3u", { repeat: "one" });

@@ -141,10 +141,31 @@ const state = {
   tab: "queue",
   limit: pageSize(),
 };
+const APP_VERSION = document.querySelector('meta[name="music-app-version"]')?.content || "dev";
+const SESSION_STARTED_AT = performance.now();
+// Reset after a folder permission prompt, so load time excludes waiting for a tap.
+let loadStartedAt = SESSION_STARTED_AT;
+const SESSION_WARM = (() => {
+  try {
+    const key = "music-session-seen";
+    const warm = sessionStorage.getItem(key) === "1";
+    sessionStorage.setItem(key, "1");
+    return warm;
+  } catch { return false; }
+})();
+let deviceName = (() => {
+  try {
+    const saved = localStorage.getItem("music-device-name");
+    if (saved) return saved;
+  } catch { /* Optional storage. */ }
+  return /Android/i.test(navigator.userAgent) ? "phone" : "laptop";
+})();
+let eventRows = [], pendingEvents = [], lastEventSave = { ms: null, events: null }, sessionEventLogged = false, lastSearchEvent = null, pendingSearch = null, searchTimer = 0, lastSearchResultIds = new Set(), reconnectNeeded = false, pauseCause = null, seekCause = null, visibleCacheSource = null, visibleCacheQuery = null, visibleCache = [];
 let objectURL,
   playbackToken = 0,
   activeStart = null,
   logWrites = Promise.resolve(),
+  eventWrites = Promise.resolve(),
   queueWrites = Promise.resolve(),
   queueDirty = false,
   commands = Promise.resolve(),
@@ -169,7 +190,7 @@ const publicTrack = (track) =>
     ),
   );
 const queueIndex = () => state.queue.indexOf(state.queueCurrent);
-const queueEntry = (track) => ({ track, played: false });
+const queueEntry = (track, trigger = null) => ({ track, played: false, trigger });
 const queueStatus = (entry) =>
   entry === state.queueCurrent ? "current" : entry.played ? "played" : "next";
 const volumeToAudio = (value) => value ** 1.2;
@@ -333,7 +354,12 @@ function visibleTracks() {
     ? state.playlists.find((playlist) => playlist.path === state.playlist)
         ?.tracks || []
     : state.tracks;
+  if (source === visibleCacheSource && state.query === visibleCacheQuery)
+    return state.sort ? sortTracks(visibleCache, state.sort, state.direction) : visibleCache;
   const found = searchTracks(source, state.query);
+  visibleCacheSource = source;
+  visibleCacheQuery = state.query;
+  visibleCache = found;
   return state.sort ? sortTracks(found, state.sort, state.direction) : found;
 }
 const durationLabel = (value) =>
@@ -597,6 +623,7 @@ async function connect(change = false) {
   let folder = state.folder;
   const previousFolder = folder;
   if (!change && folder) {
+    reconnectNeeded = (await folder.queryPermission({ mode: "readwrite" })) !== "granted";
     const permission = await folder.requestPermission({ mode: "readwrite" });
     if (permission !== "granted")
       throw new Error(
@@ -612,6 +639,8 @@ async function connect(change = false) {
     state.queue = [];
     stopCurrent();
     state.past = [];
+    eventRows = [];
+    pendingEvents = [];
     resumePositions.clear();
     clearResume();
     state.playlist = "";
@@ -624,6 +653,7 @@ async function connect(change = false) {
   } catch {
     /* Session-only access is sufficient. */
   }
+  loadStartedAt = performance.now();
   await refresh({ cached: !change && !pendingPlaylist });
   if (pendingPlaylist) {
     const pending = pendingPlaylist;
@@ -637,6 +667,52 @@ async function connect(change = false) {
 // (in memory and in the snapshot) and look names up only as a fallback.
 const rootHandles = new WeakMap();
 const ROOT_FILES = new Set(["queue.tsv", "music-history.tsv", "errors.tsv"]);
+ROOT_FILES.add("music-events.jsonl");
+function recordEvent(type, fields = {}) {
+  const event = {
+    id: crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    time: new Date().toISOString(), device: deviceName, version: APP_VERSION,
+    type, ...fields,
+  };
+  eventRows.push(event);
+  if (eventRows.length > 2000) eventRows = eventRows.slice(-2000);
+  const folder = state.folder;
+  if (!folder) return event;
+  pendingEvents.push(event);
+  // A separate chain: a slow event save must not delay music-history.tsv.
+  if (pendingEvents.length === 1) eventWrites = eventWrites.then(() => saveEvents(folder))
+    .catch((error) => report(`Event log not saved: ${error.message}. Playback continues.`));
+  return event;
+}
+// File System Access has no true append: keepExistingData copies the whole
+// file per save. Events queued while a save runs share the next save, and the
+// first row of each save records the file size and the previous save's cost.
+async function saveEvents(folder) {
+  const batch = pendingEvents.splice(0);
+  if (!batch.length || folder !== state.folder) return;
+  const started = performance.now();
+  await withRootFile(folder, "music-events.jsonl", async (handle) => {
+    const file = await handle.getFile();
+    Object.assign(batch[0], { log_bytes_before: file.size, prev_save_ms: lastEventSave.ms, prev_save_events: lastEventSave.events });
+    const writer = await handle.createWritable({ keepExistingData: true });
+    try {
+      const tail = file.size ? await file.slice(-1).text() : "";
+      const lines = batch.map((event) => `${JSON.stringify(event)}\n`).join("");
+      await writer.write({ type: "write", position: file.size, data: `${file.size && tail !== "\n" ? "\n" : ""}${lines}` });
+      await writer.close();
+    } catch (error) { await writer.abort?.(); throw error; }
+  }, true);
+  lastEventSave = { ms: Math.round(performance.now() - started), events: batch.length };
+}
+function flushSearchEvent() {
+  if (!pendingSearch) return lastSearchEvent;
+  clearTimeout(searchTimer);
+  searchTimer = 0;
+  const { query, result_count } = pendingSearch;
+  pendingSearch = null;
+  lastSearchEvent = recordEvent("search", { query, result_count, played_result: false });
+  return lastSearchEvent;
+}
 async function withRootFile(folder, name, use, create = false) {
   const cache = rootHandles.get(folder) ?? new Map();
   rootHandles.set(folder, cache);
@@ -869,8 +945,14 @@ async function refresh({ cached = false } = {}) {
     const snapshot = cached ? await loadSnapshot(folder) : null;
     let library = snapshot ?? await scanLibrary(folder);
     if (generation !== scanGeneration || folder !== state.folder) return;
-    await Promise.all([logWrites, queueWrites]);
+    await Promise.all([logWrites, queueWrites, eventWrites]);
     const readHistory = await readText(folder, "music-history.tsv", library.skipped);
+    const readEvents = await readText(folder, "music-events.jsonl", library.skipped);
+    const loadedEvents = readEvents.split(/\r?\n/).filter(Boolean).flatMap((line) => {
+      try { const event = JSON.parse(line); return event?.id ? [event] : []; }
+      catch { return []; }
+    });
+    eventRows = [...loadedEvents, ...eventRows.filter((event) => !loadedEvents.some((old) => old.id === event.id))].slice(-2000);
     let byPath = new Map(library.tracks.map((track) => [track.path, track]));
     // An externally edited queue may reference newly added files.
     if (!(await readQueue(folder, byPath, library.skipped, !!snapshot))) {
@@ -916,6 +998,10 @@ async function refresh({ cached = false } = {}) {
     restoreResume();
     state.limit = pageSize();
     showLibrary(folder, library);
+    if (!sessionEventLogged) {
+      sessionEventLogged = true;
+      recordEvent("session-start", { warmth: SESSION_WARM ? "warm" : "cold", permission_reconnect_needed: reconnectNeeded, snapshot_used: !!snapshot, ms_to_ready: Math.round(performance.now() - SESSION_STARTED_AT), ms_to_load: Math.round(performance.now() - loadStartedAt) });
+    }
     if (library !== snapshot) cacheLibrary(folder, library);
     else {
       // Reconcile additions/deletions/metadata without blocking Play or
@@ -1189,12 +1275,13 @@ function logStart(start) {
 }
 async function startTrack(
   track,
-  { remember = true, entry, restart = false } = {},
+  { remember = true, entry, restart = false, trigger = "click" } = {},
 ) {
   if (!track)
     throw new Error(
       "Track is unavailable. Refresh the library or reconnect your folder.",
     );
+  const requestEvent = recordEvent("play-request", { track: track.name, track_id: track.id, trigger });
   const token = ++playbackToken;
   // A file opened while the previous song played shortens the silent gap,
   // which is when a locked phone may suspend background media.
@@ -1225,10 +1312,13 @@ async function startTrack(
     folder: state.folder,
     logged: false,
     resume: position,
+    requestEvent,
+    requestedAt: performance.now(),
   };
   queueDirty = true;
   trackLoadingSince = Date.now();
   audio.src = objectURL;
+  if (position) seekCause = "resume";
   audio.currentTime = position;
   audio.preservesPitch = true;
   try {
@@ -1276,7 +1366,12 @@ function findSimilarTracks(seed, options) {
     options,
   );
 }
-async function next(ended = false, failed = false) {
+async function next(ended = false, failed = false, trigger = "next") {
+  if (!ended && state.current && activeStart && !activeStart.completed && !activeStart.failed) {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+    const position = audio.currentTime || 0;
+    recordEvent("skip", { track: state.current.name, track_id: state.current.id, position_seconds: position, percent_played: duration ? Math.round(position / duration * 1000) / 10 : null, queued_songs_left: Math.max(0, state.queue.length - queueIndex() - 1) });
+  }
   if (!failed && ended && state.repeat === "one" && state.current)
     return startTrack(state.current, {
       remember: false,
@@ -1293,7 +1388,7 @@ async function next(ended = false, failed = false) {
     const seed = state.queue.at(-1).track;
     const tracks = findSimilarTracks(seed);
     if (tracks.length) {
-      state.queue.push(...tracks.map(queueEntry));
+      state.queue.push(...tracks.map((item) => queueEntry(item, "similar")));
       queueDirty = true;
     } else
       report(`No similar songs found for ${seed.title || seed.name}. Queue unchanged.`);
@@ -1306,18 +1401,22 @@ async function next(ended = false, failed = false) {
     }
     const entry = state.queue[position];
     try {
-      await startTrack(entry.track, { entry });
+      await startTrack(entry.track, { entry, trigger: entry.trigger || trigger });
+      entry.trigger = null;
       if (skipped.length)
         report(
           `Skipped ${skipped.length} unavailable tracks: ${skipped.join("; ")}. Refresh or reconnect your library.`,
         );
       return;
     } catch (error) {
+      recordEvent("error", { action: "next", track: entry.track.name, message: String(error.message) });
       skipped.push(`${entry.track.name}: ${error.message}`);
     }
   }
   audio.pause();
   stopBridge();
+  if (state.queue.length > queueIndex() + 1)
+    recordEvent("unexpected-stop", { track: state.current?.name, queued_songs_left: state.queue.length - queueIndex() - 1, cause: "queued-files-unavailable" });
   if (skipped.length)
     report(
       `No queued files could be opened. Skipped ${skipped.length} tracks: ${skipped.slice(0, 3).join("; ")}. Refresh or reconnect your library.`,
@@ -1357,11 +1456,11 @@ async function playM3U(path, options = {}) {
   const ordered = options.shuffle ? shuffled(tracks) : tracks;
   state.repeat = repeat;
   stopCurrent();
-  state.queue = ordered.map(queueEntry);
+  state.queue = ordered.map((item) => queueEntry(item));
   queueDirty = true;
   state.past = [];
   savePreferences();
-  await startTrack(ordered[0], { entry: state.queue[0], remember: false });
+  await startTrack(ordered[0], { entry: state.queue[0], remember: false, trigger: options.trigger || "M3U" });
   await saveQueue();
 }
 async function showInfo(track) {
@@ -1406,11 +1505,12 @@ async function dispatch(command) {
         if (audio.ended) await next();
         else if (!activeStart)
           await startTrack(state.current, { entry: state.queueCurrent });
-        else if (audio.paused) await audio.play();
+        else if (audio.paused) { recordEvent("resume", { track: state.current.name, position_seconds: audio.currentTime, cause: command.cause || "play" }); await audio.play(); }
       } else await next();
       break;
     case "pause":
       rememberPosition();
+      pauseCause = command.cause || "control";
       audio.pause();
       break;
     case "toggle":
@@ -1432,11 +1532,12 @@ async function dispatch(command) {
           target,
         ),
       );
+      seekCause = action;
       break;
     }
     case "next":
       if (command.failedStart && activeStart !== command.failedStart) break;
-      await next(command.ended, !!command.failedStart);
+      await next(command.ended, !!command.failedStart, command.trigger || (command.ended ? "queue" : "next"));
       break;
     case "previous": {
       if (state.current && audio.currentTime > 3) {
@@ -1444,6 +1545,7 @@ async function dispatch(command) {
           remember: false,
           entry: state.queueCurrent,
           restart: true,
+          trigger: command.trigger || "click",
         });
       } else {
         const previous = state.past.pop();
@@ -1515,7 +1617,10 @@ async function dispatch(command) {
     case "play-track":
       if (track && track.id === state.current?.id)
         return dispatch({ action: "play" });
-      await startTrack(track);
+      flushSearchEvent();
+      await startTrack(track, { trigger: command.trigger || "click" });
+      if (lastSearchEvent && track && lastSearchResultIds.has(track.id))
+        recordEvent("search-result-play", { search_event_id: lastSearchEvent.id, track_id: track.id });
       break;
     case "queue-track":
     case "play-next":
@@ -1555,7 +1660,8 @@ async function dispatch(command) {
         break;
       const queued = state.queue[position];
       if (queued === state.queueCurrent) return dispatch({ action: "play" });
-      await startTrack(queued.track, { entry: queued });
+      await startTrack(queued.track, { entry: queued, trigger: queued.trigger || "queue" });
+      queued.trigger = null;
       break;
     }
     case "remove-queue":
@@ -1604,20 +1710,20 @@ async function dispatch(command) {
       const batch = [];
       while (batch.length < 10)
         batch.push(...shuffled(source).slice(0, 10 - batch.length));
-      const entries = batch.map(queueEntry);
+      const entries = batch.map((item) => queueEntry(item));
       state.queue.push(...entries);
       queueDirty = true;
-      await startTrack(entries[0].track, { entry: entries[0] });
+      await startTrack(entries[0].track, { entry: entries[0], trigger: "play-any" });
       break;
     }
     case "shuffle-visible": {
       const tracks = shuffled(visibleTracks());
       if (!tracks.length) break;
       stopCurrent();
-      state.queue = tracks.map(queueEntry);
+      state.queue = tracks.map((item) => queueEntry(item));
       state.past = [];
       queueDirty = true;
-      await startTrack(tracks[0], { remember: false, entry: state.queue[0] });
+      await startTrack(tracks[0], { remember: false, entry: state.queue[0], trigger: "shuffle" });
       break;
     }
     case "play-similar": {
@@ -1634,7 +1740,7 @@ async function dispatch(command) {
       state.queue.splice(
         (index == null ? queueIndex() : Number(index)) + 1,
         0,
-        ...tracks.map(queueEntry),
+        ...tracks.map((item) => queueEntry(item, "similar")),
       );
       queueDirty = true;
       break;
@@ -1688,17 +1794,23 @@ async function dispatch(command) {
       return getState();
     case "clear-search":
       return dispatch({ action: "filter", query: "" });
-    case "filter":
+    case "filter": {
       state.query = String(query ?? "");
       $("search").value = state.query;
       state.limit = pageSize();
-      state.selected = visibleTracks()[0]?.id ?? null;
+      const matches = visibleTracks();
+      lastSearchResultIds = new Set(matches.map(({ id }) => id));
+      pendingSearch = { query: state.query, result_count: matches.length };
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(flushSearchEvent, 350);
+      state.selected = matches[0]?.id ?? null;
       history.replaceState(
         null,
         "",
         `${location.pathname}${location.search}${state.query ? `#${new URLSearchParams({ q: state.query })}` : ""}`,
       );
       break;
+    }
     case "select":
       state.selected = track?.id ?? null;
       // Preserve row nodes between clicks: replacing them breaks native double-clicks.
@@ -1723,7 +1835,12 @@ async function dispatch(command) {
       await showInfo(state.current);
       break;
     case "play-m3u":
-      await playM3U(path, command);
+      await playM3U(path, { ...command, trigger: "M3U" });
+      break;
+    case "save-device-name":
+      deviceName = String(value || "laptop").trim().slice(0, 60) || "laptop";
+      try { localStorage.setItem("music-device-name", deviceName); } catch { /* Optional storage. */ }
+      $("device-name-status").textContent = "Events will use: " + deviceName;
       break;
     case "refresh":
       await refresh();
@@ -1755,7 +1872,7 @@ async function dispatch(command) {
         (item) => item.path === state.playlist,
       );
       if (!playlist) throw new Error("Choose a playlist first.");
-      state.queue.push(...playlist.tracks.map(queueEntry));
+      state.queue.push(...playlist.tracks.map((item) => queueEntry(item)));
       queueDirty = true;
       if (playlist.missing.length)
         report(
@@ -1789,6 +1906,8 @@ function control(command) {
       ? dispatch(command)
       : (commands = commands.then(() => dispatch(command)));
   const handled = operation.catch(async (error) => {
+    if (command?.action?.startsWith("play") || command?.action === "next")
+      recordEvent("error", { action: command.action, message: String(error.message) });
     await saveQueue();
     if (error.name !== "AbortError")
       report(
@@ -1830,8 +1949,9 @@ window.music = {
     (limit > 0 ? state.history.slice(-limit) : [])
       .reverse()
       .map(({ unwritten, ...entry }) => ({ ...entry })),
+  getEvents: ({ limit = 100 } = {}) => (limit > 0 ? eventRows.slice(-limit) : []).reverse().map((event) => ({ ...event })),
 };
-window.addEventListener("music-control", (event) => control(event.detail));
+window.addEventListener("music-control", (event) => control({ ...event.detail, trigger: "CDP" }));
 document.addEventListener("click", (event) => {
   const close = event.target.closest("[data-close]");
   if (close) {
@@ -1848,7 +1968,7 @@ document.addEventListener("click", (event) => {
       button.closest(".toast")?.querySelector(".btn-close")?.click();
     control({
       action: button.dataset.action,
-      value: button.dataset.value,
+      value: button.dataset.action === "save-device-name" ? $("device-name").value : button.dataset.value,
       track: button.dataset.track,
       index: button.dataset.index,
     });
@@ -2298,10 +2418,12 @@ audio.addEventListener("play", () => {
   } else mediaPosition();
 });
 audio.addEventListener("playing", () => {
+  closeStall();
   settleTrackLoad();
   stopBridge();
   if (activeStart?.completed) return;
   if (activeStart && !activeStart.logged) {
+    recordEvent("audible-start", { track: activeStart.track.name, track_id: activeStart.track.id, request_event_id: activeStart.requestEvent?.id, ms_from_request: Math.round(performance.now() - (activeStart.requestedAt ?? performance.now())) });
     activeStart.logged = true;
     logStart(activeStart);
     rememberPosition();
@@ -2312,6 +2434,10 @@ audio.addEventListener("playing", () => {
   mediaPosition();
 });
 audio.addEventListener("pause", () => {
+  if (activeStart && !activeStart.completed && !audio.ended && !trackLoadingSince) {
+    recordEvent("pause", { track: activeStart.track.name, position_seconds: audio.currentTime, cause: pauseCause || "native" });
+  }
+  pauseCause = null;
   if (!audio.ended) stopBridge();
   rememberPosition();
   renderPlayer();
@@ -2319,18 +2445,36 @@ audio.addEventListener("pause", () => {
   mediaPosition();
 });
 audio.addEventListener("ended", () => {
+  closeStall();
+  if (activeStart) recordEvent("natural-end", { track: activeStart.track.name, track_id: activeStart.track.id, position_seconds: audio.currentTime });
   if (state.current) resumePositions.delete(state.current.id);
   if (activeStart) activeStart.completed = true;
   clearResume();
   mediaPosition();
   control({ action: "next", ended: true });
 });
+let stallStartedAt = 0;
+function closeStall() {
+  if (!stallStartedAt) return;
+  recordEvent("stall", { track: state.current?.name, duration_ms: Math.round(performance.now() - stallStartedAt) });
+  stallStartedAt = 0;
+}
+for (const eventName of ["waiting", "stalled"]) audio.addEventListener(eventName, () => {
+  if (activeStart?.logged && !stallStartedAt) stallStartedAt = performance.now();
+});
+audio.addEventListener("seeked", () => {
+  recordEvent("seek", { track: state.current?.name, position_seconds: audio.currentTime, cause: seekCause || "native" });
+  seekCause = null;
+});
 function recoverDecodeError(
   message = audio.error?.message || `Media error ${audio.error?.code || "unknown"}`,
 ) {
   const start = activeStart;
   if (!start || start.failed) return;
+  closeStall();
   start.failed = true;
+  pauseCause = "error";
+  recordEvent("error", { track: start.track.name, track_id: start.track.id, message: String(message), position_seconds: audio.currentTime });
   audio.pause();
   report(`Cannot decode ${start.track.name}: ${message}. Skipping in one second.`);
   const timestamp = localTimestamp();
@@ -2476,6 +2620,8 @@ if (navigator.mediaSession) {
       navigator.mediaSession.setActionHandler(action, (details) =>
         control({
           action: command,
+          trigger: "media key",
+          cause: "media key",
           seconds: details.seekTime ?? details.seekOffset ?? 5,
         }),
       );
@@ -2539,6 +2685,7 @@ for (const button of document.querySelectorAll("[data-action]")) {
 $("search").title = "Search library (/)";
 $("volume").title = "Volume (+ / = to increase; − to decrease)";
 render();
+$("device-name").value = deviceName;
 const ready = (async () => {
   try {
     const folder = await savedFolder();
@@ -2595,6 +2742,8 @@ window.launchQueue?.setConsumer(async ({ files = [] }) => {
   }
 });
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushSearchEvent();
+  recordEvent(document.visibilityState === "hidden" ? "page-hidden" : "page-visible");
   if (document.visibilityState === "hidden") rememberPosition();
 });
 window.addEventListener("pagehide", (event) => {
