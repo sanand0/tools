@@ -46,6 +46,7 @@ Listed in the same order as the home page.
 - **[Straive Intelligence](./straiveintelligence/)**: Bookmarklet to convert ChatGPT into a Straive-style user interface.
 - **[Straive Codex](./straivecodex/)**: Bookmarklet to convert Codex into a Straive-style user interface.
 - **[Join CSV Tables](./joincsv/)**: Join multiple tables on the first column.
+- **[Comparator](./comparator/)**: Highlight differences between ground truth and system output using LLM.
 - **[Google Suggest Explorer](./googlesuggest/)**: Explore Google Search suggestions from different countries and get AI-powered humorous explanations.
 - **[JSON Trimmer](./jsontrim/)**: Trim JSON strings to a specified length.
 - **[Markdown to CSV](./md2csv/)**: Extract the first Markdown table and download it as CSV. Useful to extract from ChatGPT
