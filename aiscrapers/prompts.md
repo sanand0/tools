@@ -1,5 +1,53 @@
 # Prompts
 
+## Continue bookmarklet, 17 Dec 2026
+
+<!--
+cd ~/code/tools/
+claude --model opus --effort high
+-->
+
+In aiscrapers/, implement the prompt starting at `## ChatGPT auto-continue bookmarklet` in `~/Documents/claude/ChatGPT auto continue bookmarklet.md`.
+
+---
+
+In the ChatGPT scraper bookmarklet, can we capture the model and reasoning level for each ChatGPT response?
+Can we also show which model and reasoning level is being used (or was just used) in the card that appears in the auto-continue bookmarklet?
+
+---
+
+Modernize ~/code/scripts/chatcli and the ChatGPT scraper based on the latest page structure, ensuring all its functionality is captured.
+
+---
+
+auto-continue stopped with "Paused while you type. Clear the box or send your message." Debug https://chatgpt.com/c/6b23f291-07d4-83ec-b952-e9020697e730 on my browser.
+
+---
+
+I don't think I typed the "d", BTW. I'm fairly sure I didn't...
+
+---
+
+In any case, I should be able to resume at any point, i.e. clear the textbox and click a button that will act on the latest message.
+
+---
+
+I reloaded the bookmarklet. Now the same page says: `Waiting: the message box has "Use my long-task skill. Plan a picnic f…". Clear it or send it.`
+But there's nothing in the text box! This was the previous user prompt.
+Something seems to be happening here, check the DOM and keep things simple and robust and future DOM-change proof.
+
+Also, there's no point having "Run now" as well as "Pause" at the same time, is there? It's almost like a toggle. Let's keep it short. 2 buttons: Run | Pause, Export. Stop can be a close icon.
+
+---
+
+When the bookmarklet loads, start in "Pause" mode, i.e. the "Run" button is visible. I need to click on it to activate it.
+
+---
+
+Clean up unnecessary files, config, code, etc. Squash and commit (including prompts.md) all changes as a single commit to main and push.
+
+<!-- claude --resume d1562133-1042-4a69-b8d7-338cde535067 -->
+
 ## ChatGPT flicker, 08 Dec 2026
 
 <!--

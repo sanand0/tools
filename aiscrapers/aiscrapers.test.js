@@ -1116,7 +1116,132 @@ describe("chatgptscraper conversation extraction", () => {
       `<!-- Current DOM fixture: ${window.location.href} (Thu 27 Aug 2026, 5:10 PM SGT) -->\n\n` +
       "First question with **emphasis**.\n\n- Preserve this marker.\n\n--- <!-- Thu 27 Aug 2026, 5:11 PM SGT -->\n\nSecond question.\n",
     ));
-    expect(window.fetch).toHaveBeenCalledTimes(1);
+    // One session lookup for the bearer token, then one conversation fetch.
+    expect(window.fetch.mock.calls.map(([url]) => url)).toEqual(["/api/auth/session", "/backend-api/conversation/parity"]);
+    document.getElementById("chatgptscraper-copy-close-btn").click();
+  });
+
+  it("extracts the current turn markup and skips reasoning groups", async () => {
+    const { window, document } = await loadFrom(import.meta.dirname, "__fixtures__/chatgpt-basic.html");
+    window.history.replaceState({}, "", "/c/current");
+    // Shaped like chatgpt.com in Dec 2026: one [data-turn-key] per exchange, reasoning groups without message IDs.
+    document.querySelector("main").innerHTML = `
+      <div data-turn-key="u1"><div data-content-search-turn-key="u1"><div data-talvt-turn-state="complete"><div data-turn-transcript="live">
+        <div data-open="true"><div data-transcript-key="user-message-0">
+          <h4 data-conversation-role="user">You said:</h4>
+          <div data-chatgpt-search-message-ids="u1" data-accepted-prompt-id="u1">
+            <div data-user-message-bubble="true"><div data-markdown-copy="contents">Plan the week.</div></div>
+            <div data-markdown-copy="exclude"><button aria-label="Copy message">c</button></div>
+          </div></div></div>
+        <div data-open="false"><div data-transcript-key="chatgpt-reasoning-group-0">
+          <span data-chatgpt-agent-turn-start=""></span>
+          <div data-markdown-text-style="assistant-message"><p>Checking the calendar first.</p></div>
+        </div></div>
+        <div data-local-conversation-final-assistant="true" data-turn-response="answer">
+          <div data-chatgpt-assistant-response="" data-chatgpt-search-message-ids="r1 r1" data-final-response="">
+            <h4 data-conversation-role="assistant">ChatGPT said:</h4>
+            <div data-response-body="r1"><div data-markdown-text-style="assistant-message"><div data-markdown-copy="contents">
+              <p>Here is the <strong>plan</strong>.</p></div></div></div>
+          </div>
+        </div>
+        <div data-markdown-copy="exclude"><button aria-label="Copy">c</button></div>
+      </div></div></div></div>`;
+
+    const messages = window.chatgptscraper.extractMessages(document);
+    expect(messages.map(({ id, role }) => `${role}:${id}`)).toEqual(["user:u1", "assistant:r1"]);
+    expect(messages[0].content).toBe("Plan the week.");
+    expect(messages[1].content).toBe("Here is the **plan**.");
+  });
+
+  it("fills turns ChatGPT hasn't rendered from the API, in conversation order", async () => {
+    const { window, document } = await loadFrom(import.meta.dirname, "__fixtures__/chatgpt-basic.html");
+    const [user, assistant] = document.querySelectorAll("[data-message-author-role]");
+    window.history.replaceState({}, "", "/c/conversation-id");
+    // The page renders only the latest turn (u3, a3).
+    user.setAttribute("data-message-id", "u3");
+    assistant.setAttribute("data-message-id", "a3");
+    const msg = (id, role, extra = {}) => ({ id, author: { role }, create_time: 1787821800 + Number(id.at(-1)) * 60, recipient: "all", content: { content_type: "text", parts: [`${id} text`] }, ...extra });
+    const chain = [
+      ["root", null, null],
+      ["sys", "root", msg("sys", "system", { metadata: { is_visually_hidden_from_conversation: true } })],
+      ["u1", "sys", msg("u1", "user", { metadata: { attachments: [{ name: "notes.pdf" }] } })],
+      ["t1", "u1", msg("t1", "assistant", { recipient: "web.run", content: { content_type: "code", text: "search" } })],
+      ["a1", "t1", msg("a1", "assistant", {
+        channel: "final",
+        content: { content_type: "text", parts: ["a1 text \uE200cite\uE202turn0\uE201"] },
+        metadata: { model_slug: "gpt-6-thinking", content_references: [{ items: [{ title: "Source", url: "https://example.com/a?utm_source=chatgpt.com" }] }] },
+      })],
+      ["u2", "a1", msg("u2", "user")],
+      ["a2", "u2", msg("a2", "assistant", { metadata: { model_slug: "gpt-6-2" } })],
+      ["a2-other", "u2", msg("a2-other", "assistant")],
+      ["u3", "a2", msg("u3", "user")],
+      ["a3", "u3", msg("a3", "assistant")],
+    ];
+    const mapping = Object.fromEntries(chain.map(([id, parent, message]) => [id, { id, parent, message }]));
+    // The server's current node is another branch; the page shows a3, so follow the page.
+    const conversation = { current_node: "a2-other", mapping };
+    window.fetch = vi.fn(async (url) => ({ ok: true, json: async () => (url === "/api/auth/session" ? { accessToken: "t" } : conversation) }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const state = window.chatgptscraper.createScraperState(document);
+    window.chatgptscraper.scrape(document, window, { clipboard: { writeText } }, state, () => 7, vi.fn());
+    await state.timestampsPromise;
+
+    expect(document.getElementById("chatgptscraper-copy-markdown-btn").textContent).toBe("Copy 6 messages as Markdown");
+    document.getElementById("chatgptscraper-copy-json-btn").click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
+    const json = JSON.parse(writeText.mock.calls[0][0]);
+    expect(json.map(({ id, source }) => `${id}:${source ?? "page"}`)).toEqual(["u1:api", "a1:api", "u2:api", "a2:api", "u3:page", "a3:page"]);
+    expect(json[0].content).toBe("* Attachment: notes.pdf\n\nu1 text");
+    expect(json[1]).toMatchObject({ content: "a1 text [Source](https://example.com/a)", model: "gpt-6-thinking", timestamp: "2026-08-27T09:11:00.000Z" });
+    document.getElementById("chatgptscraper-copy-markdown-btn").click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(writeText.mock.calls[1][0]).toMatch(/# User\n\n_[^_]+_\n\n\* Attachment: notes.pdf\n\nu1 text\n\n# ChatGPT\n\n_[^_]+_\n\n_Model: gpt-6-thinking_\n\na1 text \[Source\]/);
+    document.getElementById("chatgptscraper-copy-close-btn").click();
+  });
+
+  it("records each reply's model, stored reasoning effort and thinking time", async () => {
+    const { window, document } = await loadFrom(import.meta.dirname, "__fixtures__/chatgpt-basic.html");
+    const [user, assistant] = document.querySelectorAll("[data-message-author-role]");
+    window.history.replaceState({}, "", "/c/conversation-id");
+    user.setAttribute("data-message-id", "user-message");
+    assistant.setAttribute("data-message-id", "assistant-message");
+    const node = (id, parent, message) => ({ id, parent, message: { id, ...message } });
+    const conversation = {
+      mapping: {
+        "user-message": node("user-message", null, { author: { role: "user" }, create_time: 1787821811 }),
+        recap: node("recap", "user-message", {
+          author: { role: "assistant" },
+          content: { content_type: "reasoning_recap", content: "Worked for 1m 5s" },
+          metadata: { finished_duration_sec: 65, thinking_effort: "standard", model_slug: "gpt-6-thinking" },
+        }),
+        "assistant-message": node("assistant-message", "recap", {
+          author: { role: "assistant" },
+          create_time: 1787821872,
+          metadata: { model_slug: "gpt-6-thinking", default_model_slug: "gpt-6-2" },
+        }),
+      },
+    };
+    window.fetch = vi.fn(async (url) => ({
+      ok: true,
+      json: async () => (url === "/api/auth/session" ? { accessToken: "token-123" } : conversation),
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const state = window.chatgptscraper.createScraperState(document);
+    window.chatgptscraper.scrape(document, window, { clipboard: { writeText } }, state, () => 7, vi.fn());
+    await state.timestampsPromise;
+
+    expect(window.fetch).toHaveBeenCalledWith("/backend-api/conversation/conversation-id", {
+      credentials: "same-origin",
+      headers: { Authorization: "Bearer token-123" },
+    });
+    document.getElementById("chatgptscraper-copy-json-btn").click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
+    const [userJson, assistantJson] = JSON.parse(writeText.mock.calls[0][0]);
+    expect(userJson.model).toBeUndefined();
+    expect(assistantJson).toMatchObject({ model: "gpt-6-thinking", thinkingEffort: "standard", thinkingSeconds: 65 });
+    expect(window.chatgptscraper.messagesToMarkdown(state.messages, state.metadata)).toContain(
+      "# ChatGPT\n\n_2026-08-27T09:11:12.000Z_\n\n_Model: gpt-6-thinking · Reasoning: standard · Thought for 1m 5s_\n\n",
+    );
     document.getElementById("chatgptscraper-copy-close-btn").click();
   });
 
@@ -1132,7 +1257,11 @@ describe("chatgptscraper conversation extraction", () => {
       await window.chatgptscraper.fetchMessageTimestamps(document);
 
     expect(timestamps.size).toBe(0);
-    expect(window.fetch).toHaveBeenCalledTimes(2);
+    expect(window.fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/auth/session",
+      "/backend-api/conversation/conversation-id",
+      "/backend-api/conversations/conversation-id?include_has_versions=true&num_turns=100",
+    ]);
     expect(window.chatgptscraper.extractConversation(document)).toContain(
       "# User\n\n* Attachment: browsing-history.tsv(1).xz (File)",
     );

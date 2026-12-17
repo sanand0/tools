@@ -17,6 +17,9 @@
     },
     "chatgpt-show-more": {
       "scriptPath": "chatgpt-show-more.js"
+    },
+    "chatgpt-auto-continue": {
+      "scriptPath": "chatgpt-auto-continue.js"
     }
   }
 }

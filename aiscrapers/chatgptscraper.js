@@ -859,7 +859,10 @@
           !node.closest("[hidden], [aria-hidden='true']") &&
           // Agent activity headings share the reply's Markdown style, but are UI
           // summaries rather than independently identified conversation messages.
-          !node.matches('[data-markdown-text-style="assistant-message"][data-markdown-text-tone="tertiary"]'),
+          !node.matches('[data-markdown-text-style="assistant-message"][data-markdown-text-tone="tertiary"]') &&
+          // An expanded "Worked for …" group shows reasoning in the reply's style. It's thinking, not a reply,
+          // unless the run was interrupted and that text is all there is.
+          !(node.closest('[data-transcript-key*="reasoning-group"]') && !node.closest('[data-talvt-turn-state="in_progress"]')),
         );
     return nodes.flatMap((node, index) => {
       const role =
@@ -929,16 +932,36 @@
     });
   }
 
-  const publicMessage = ({ id, idSource, role, content, timestamp, parts }) => ({
+  const publicMessage = ({ id, idSource, source, role, content, timestamp, parts, model, thinkingEffort, thinkingSeconds }) => ({
     id,
     ...(idSource && { idSource }),
+    ...(source && { source }),
     role,
     content,
     ...(parts && { parts }),
     ...(timestamp && { timestamp }),
+    ...(model && { model }),
+    ...(thinkingEffort && { thinkingEffort }),
+    ...(thinkingSeconds && { thinkingSeconds }),
   });
   const extractMessages = (doc = root.document) =>
     getMessageRecords(doc).map(publicMessage);
+
+  const formatDuration = (seconds) => {
+    const minutes = Math.floor(seconds / 60);
+    return minutes ? `${minutes}m ${Math.round(seconds % 60)}s` : `${Math.round(seconds)}s`;
+  };
+
+  /** "Model: gpt-6-thinking · Reasoning: standard · Thought for 1m 5s", or "" */
+  function modelLine({ model, thinkingEffort, thinkingSeconds }) {
+    return [
+      model && `Model: ${model}`,
+      thinkingEffort && `Reasoning: ${thinkingEffort}`,
+      thinkingSeconds && `Thought for ${formatDuration(thinkingSeconds)}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
 
   function messagesToMarkdown(
     messages,
@@ -946,10 +969,11 @@
   ) {
     const frontmatter = `---\ntitle: "${yamlEscape(metadata.title)}"\n${metadata.date ? `date: ${metadata.date}\n` : ""}source: "${yamlEscape(metadata.source)}"\n---\n\n`;
     const transcript = messages
-      .map(
-        ({ role, content, timestamp }) =>
-          `# ${roleLabels[role]}\n\n${timestamp ? `_${timestamp}_\n\n` : ""}${content}`,
-      )
+      .map((message) => {
+        const { role, content, timestamp } = message;
+        const model = modelLine(message);
+        return `# ${roleLabels[role]}\n\n${timestamp ? `_${timestamp}_\n\n` : ""}${model ? `_${model}_\n\n` : ""}${content}`;
+      })
       .join("\n\n");
     return frontmatter + (transcript ? `${transcript}\n` : "");
   }
@@ -993,6 +1017,7 @@
       messageIds: [],
       successorsById: new Map(),
       timestampsById: new Map(),
+      modelsById: new Map(),
       messages: [],
       captureTimer: null,
       timestampsPromise: Promise.resolve(new Map()),
@@ -1081,22 +1106,41 @@
       state.successorsById,
     );
     state.messages = state.messageIds.map((id) =>
-      publicMessage(state.messagesById.get(id)),
+      publicMessage({
+        ...state.messagesById.get(id),
+        // Applied here so turns captured before the API answered (or scrolled away since) still get it.
+        ...(state.messagesById.get(id)?.role === "assistant" && state.modelsById?.get(id)),
+      }),
     );
     return state.messages;
+  }
+
+  // ChatGPT's conversation API needs the session's bearer token. It's read from and sent to chatgpt.com only.
+  async function accessToken(fetchFn) {
+    try {
+      const response = await fetchFn("/api/auth/session", { credentials: "same-origin" });
+      if (!response.ok) return "";
+      const session = await response.json();
+      return typeof session?.accessToken === "string" ? session.accessToken : "";
+    } catch {
+      return "";
+    }
   }
 
   async function fetchConversationData(doc) {
     const conversationId = doc.location?.pathname?.match(/\/c\/([^/?#]+)/)?.[1];
     const fetchFn = doc.defaultView?.fetch?.bind(doc.defaultView);
     if (!conversationId || !fetchFn) return {};
+    const token = await accessToken(fetchFn);
+    const init = { credentials: "same-origin", ...(token && { headers: { Authorization: `Bearer ${token}` } }) };
     const paths = [
-      `/backend-api/conversations/${conversationId}?include_has_versions=true&num_turns=1000`,
+      // Full message tree first; the paged API caps num_turns at 100.
       `/backend-api/conversation/${conversationId}`,
+      `/backend-api/conversations/${conversationId}?include_has_versions=true&num_turns=100`,
     ];
     for (const path of paths) {
       try {
-        const response = await fetchFn(path, { credentials: "same-origin" });
+        const response = await fetchFn(path, init);
         if (!response.ok) continue;
         const data = await response.json();
         const conversation = data?.conversation ?? data?.data ?? data;
@@ -1118,6 +1162,40 @@
       if (message?.id && timestamp) timestamps.set(message.id, timestamp);
     }
     return timestamps;
+  }
+
+  /**
+   * Model, stored reasoning effort, and thinking time for each assistant message, by message ID.
+   * Effort and thinking time sit on earlier messages of the same turn (reasoning recap, tool calls), so walk back
+   * to the user message that started the turn.
+   * @returns {Map<string, { model?: string, thinkingEffort?: string, thinkingSeconds?: number }>}
+   */
+  function modelsFor(conversation) {
+    const models = new Map();
+    const mapping = conversation?.mapping;
+    const ordered = Array.isArray(conversation?.messages) ? conversation.messages.filter(Boolean) : null;
+    const index = new Map(ordered?.map((message, i) => [message.id, i]));
+    const turnBefore = (message) => {
+      const chain = [];
+      if (mapping) {
+        let node = Object.values(mapping).find((n) => n?.message?.id === message.id);
+        while ((node = mapping[node?.parent]) && node.message && node.message.author?.role !== "user") chain.push(node.message);
+      } else
+        for (let i = index.get(message.id) - 1; i >= 0 && ordered[i].author?.role !== "user"; i--) chain.push(ordered[i]);
+      return chain;
+    };
+    for (const message of nativeMessages(conversation)) {
+      const metadata = message?.metadata;
+      const model = metadata?.model_slug || metadata?.resolved_model_slug;
+      if (!message?.id || message.author?.role !== "assistant" || !model) continue;
+      const turn = [message, ...turnBefore(message)];
+      const thinkingEffort = turn.map((m) => m.metadata?.thinking_effort).find((v) => typeof v === "string" && v);
+      const thinkingSeconds = turn
+        .filter((m) => m.content?.content_type === "reasoning_recap")
+        .reduce((total, m) => total + (Number(m.metadata?.finished_duration_sec) || 0), 0);
+      models.set(message.id, { model, ...(thinkingEffort && { thinkingEffort }), ...(thinkingSeconds && { thinkingSeconds }) });
+    }
+    return models;
   }
 
   async function fetchMessageTimestamps(doc = root.document) {
@@ -1158,6 +1236,68 @@
           (message.role === "assistant" && /\{@(?:body|module)\b|<(?:WritingBlock|CodeBlock|Chart|AppBlock|MapWidgetV2)\b/.test(content))) return message;
       return { ...message, content };
     });
+  }
+
+  // Messages a reader sees: the user's prompts and the assistant's final replies (not tool calls, thoughts or
+  // hidden context).
+  const isTranscriptMessage = (message) => {
+    const metadata = message?.metadata || {};
+    if (!message?.id || metadata.is_visually_hidden_from_conversation || metadata.is_thinking_preamble_message) return false;
+    if (!["text", "multimodal_text"].includes(message.content?.content_type)) return false;
+    if (message.author?.role === "user") return true;
+    return message.author?.role === "assistant" && (message.recipient ?? "all") === "all" && (!message.channel || message.channel === "final");
+  };
+
+  /** The conversation's messages on the branch the page shows, oldest first. */
+  function branchMessages(conversation, domIds = []) {
+    // Only the full message tree says which branch a message is on; the paged list doesn't.
+    const mapping = conversation?.mapping;
+    if (!mapping) return [];
+    const nodeOf = new Map(Object.entries(mapping).map(([key, node]) => [node?.message?.id ?? key, key]));
+    // Follow the page: if it shows a message off the server's current branch, end the branch there.
+    const onPage = domIds.filter((id) => nodeOf.has(id));
+    let leaf = conversation.current_node;
+    const branchIds = new Set();
+    for (let key = leaf; key && mapping[key]; key = mapping[key].parent) branchIds.add(mapping[key].message?.id ?? key);
+    if (onPage.some((id) => !branchIds.has(id))) leaf = nodeOf.get(onPage.at(-1));
+    const branch = [];
+    for (let key = leaf; key && mapping[key]; key = mapping[key].parent) if (mapping[key].message) branch.unshift(mapping[key].message);
+    return branch;
+  }
+
+  /** A transcript message rebuilt from API data, for turns the page hasn't rendered. */
+  function apiMessage(message) {
+    const parts = (message.content?.parts || []).map((part) =>
+      typeof part === "string" ? part : part?.content_type === "image_asset_pointer" ? "[Image]" : part?.text || "",
+    );
+    const text = nativeCitations(parts.join("\n"), message.metadata?.content_references)
+      .replace(/\uE200[^\uE201]*\uE201/g, "")
+      .trim();
+    const attachments = (message.metadata?.attachments || []).map((file) => `* Attachment: ${file.name || file.id}`);
+    const content = [...attachments, text].filter(Boolean).join("\n\n");
+    const timestamp = normalizeTimestamp(message.create_time);
+    return content
+      ? { id: message.id, role: message.author.role, content, ...(timestamp && { timestamp }), source: "api" }
+      : null;
+  }
+
+  /**
+   * The whole conversation: rendered messages as captured from the page, plus the turns ChatGPT hasn't rendered
+   * (it only keeps a few turns in the DOM) rebuilt from the API, in conversation order.
+   */
+  function completeMessages(messages, conversation) {
+    const branch = branchMessages(conversation, messages.map(({ id }) => id)).filter(isTranscriptMessage);
+    if (!branch.length) return messages;
+    const fromPage = new Map(messages.map((message) => [message.id, message]));
+    const result = branch.flatMap((message) => fromPage.get(message.id) ?? apiMessage(message) ?? []);
+    // Keep page-only messages (local activity, a reply still streaming) after the message they followed.
+    const branchIds = new Set(branch.map(({ id }) => id));
+    messages.forEach((message, index) => {
+      if (branchIds.has(message.id)) return;
+      const previous = messages.slice(0, index).findLast(({ id }) => result.some((m) => m.id === id));
+      result.splice(previous ? result.findIndex((m) => m.id === previous.id) + 1 : result.length, 0, message);
+    });
+    return result;
   }
 
   function applyConversationDate(metadata, conversation) {
@@ -1243,9 +1383,11 @@
     const metadata = conversationMetadata(doc);
     applyConversationDate(metadata, conversation);
     const timestamps = timestampsFor(conversation);
-    const messages = extractMessages(doc).map((message) => ({
+    const models = modelsFor(conversation);
+    const messages = completeMessages(extractMessages(doc), conversation).map((message) => ({
       ...message,
       timestamp: timestamps.get(message.id) ?? message.timestamp,
+      ...(message.role === "assistant" && models.get(message.id)),
     }));
     const markdown = messagesToMarkdown(markdownMessages(messages, conversation), metadata);
     if (!(await copyText(markdown, doc, nav)))
@@ -1272,10 +1414,19 @@
       state.captureTimer = null;
       state.active = false;
     };
+    // Captured page messages plus the turns ChatGPT hasn't rendered, once the API answers.
+    const allMessages = () =>
+      completeMessages(state.messages, conversation).map((message) =>
+        message.source === "api" && message.role === "assistant"
+          ? publicMessage({ ...message, ...state.modelsById?.get(message.id) })
+          : message,
+      );
+    const counts = (messages) => [messages.length, messages.filter(({ role }) => role === "user").length];
     const controls = mountCopyControls(doc, async (format) => {
       await state.timestampsPromise;
       captureMessages(doc, state);
-      const messages = format === "json" ? state.messages : markdownMessages(state.messages, conversation);
+      const complete = allMessages();
+      const messages = format === "json" ? complete : markdownMessages(complete, conversation);
       const payload =
         format === "markdown"
           ? messagesToMarkdown(messages, state.metadata)
@@ -1285,7 +1436,7 @@
       const copied = await copyText(payload, doc, nav);
       if (!copied)
         (win?.alert ?? console.warn)("Failed to copy ChatGPT conversation.");
-      if (state.active) controls.updateCount(state.messages.length, state.messages.filter(({ role }) => role === "user").length);
+      if (state.active) controls.updateCount(...counts(allMessages()));
       return copied;
     });
     const closeButton = doc.getElementById("chatgptscraper-copy-close-btn");
@@ -1294,11 +1445,8 @@
       controls.remove();
     });
     const update = () => {
-      const messages = captureMessages(doc, state);
-      controls.updateCount(
-        messages.length,
-        messages.filter(({ role }) => role === "user").length,
-      );
+      captureMessages(doc, state);
+      controls.updateCount(...counts(allMessages()));
     };
     update();
     state.timestampsPromise = fetchConversationData(doc).then((data) => {
@@ -1307,6 +1455,7 @@
       if (!state.active) return timestamps;
       applyConversationDate(state.metadata, data);
       state.timestampsById = timestamps;
+      state.modelsById = modelsFor(data);
       update();
       return timestamps;
     });
@@ -1324,6 +1473,8 @@
     fetchMessageTimestamps,
     messagesToMarkdown,
     messagesToPrompts,
+    modelsFor,
+    completeMessages,
     scrape,
   };
 })(typeof window === "undefined" ? globalThis : window);

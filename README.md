@@ -12,7 +12,7 @@ Listed in the same order as the home page.
 - **[Meeting Captions](./meetcaptions/)**: Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting video as MP4, and upload MP4 video backgrounds to Google Meet.
 - **[Codex Log Converter](./codexlog/)**: Turn Codex CLI session JSONL logs into Markdown recaps.
 - **[Live Poll](./poll/)**: Run live audience polls: participants scan a QR code to vote from their phones, and the presenter reveals results and saves them to a TSV file.
-- **[AI Conversation Scrapers](./aiscrapers/)**: Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, copying local backup paths, and expanding ChatGPT prompts.
+- **[AI Conversation Scrapers](./aiscrapers/)**: Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, copying local backup paths, expanding ChatGPT prompts, and auto-continuing ChatGPT chats.
 - **[WhatsApp Scraper](./whatsappscraper/)**: Scrape WhatsApp chat messages as Markdown or JSON.
 - **[WhatsApp Thread Viewer](./whatsappview/)**: View WhatsApp chat messages in a threaded discussion.
 - **[Google Bookmarklets](./gmail/)**: Bookmarklets for copying useful data from GMail, Google Calendar, and other Google apps.

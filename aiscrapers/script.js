@@ -35,6 +35,11 @@ const scrapers = {
     scriptPath: "chatgpt-show-more.js",
     call: "",
   },
+  "chatgpt-auto-continue": {
+    label: "ChatGPT Auto-continue",
+    scriptPath: "chatgpt-auto-continue.js",
+    call: "chatgptAutoContinue.toggle();",
+  },
 };
 
 /** config.json may override each scraper's bundle path (e.g. a dev build) */
