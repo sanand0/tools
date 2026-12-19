@@ -1,5 +1,21 @@
 # Prompts
 
+## Song intro mode behavior, 19 Dec 2026
+
+<!--
+cd ~/code/tools/
+claude --model opus --effort medium
+-->
+
+Modify music/ to change the intro mode behavior. Intro mode controls whether an intro song will be PLAYED or not, not whether it's ADDED or on.
+Basically, people add songs normally. This shows any intro songs (like it curently does) in the queue.
+If intro mode is enabled, the intro plays before the song automatically.
+If intro mode is disabled, the intro does not play before the song.
+This means that if the music library is refreshed and new intros are added to the queue, they will play if intro mode is currently on, irrespective of whether they were added with / without intro mode.
+Where possible, eliminate dead / unnecessary code, tests, etc. given this behavior.
+
+<!-- claude --resume b8638b75-5eb4-4fc3-82fd-a85ccda942f1 -->
+
 ## Song intros, 19 Dec 2026
 
 <!--

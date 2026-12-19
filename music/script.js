@@ -201,11 +201,13 @@ function indexIntros(tracks) {
   introIds = new Set([...introsBySong.values()].flat().map((track) => track.id));
   for (const track of tracks) track.intros = introsBySong.get(track.id)?.length || "";
 }
-const pickIntro = (track) => {
-  const intros = introsBySong.get(track.id);
-  return intros?.length ? intros[Math.floor(Math.random() * intros.length)] : null;
+// Every queued song with intros has one chosen: the given path if still an intro, else a random one.
+// Intro mode alone decides whether it plays, so intros found by a later scan apply to queued songs too.
+const chooseIntro = (track, path) => {
+  const intros = introsBySong.get(track.id) ?? [];
+  return intros.find((intro) => intro.path === path) ?? intros[Math.floor(Math.random() * intros.length)] ?? null;
 };
-const queueEntry = (track, trigger = null) => ({ track, played: false, trigger, intro: pickIntro(track) });
+const queueEntry = (track, trigger = null) => ({ track, played: false, trigger, intro: chooseIntro(track) });
 // Paths survive rescans; object identity does not.
 const playingIntro = () =>
   !!state.queueCurrent && !!state.current && state.current.path !== state.queueCurrent.track.path;
@@ -217,7 +219,7 @@ const startEntry = (entry, options = {}) =>
 // After a rescan, keep a playing intro current so its song still follows.
 function syncCurrent(byPath) {
   for (const entry of state.queue)
-    if (entry.intro) entry.intro = byPath.get(entry.intro.path) ?? null;
+    entry.intro = chooseIntro(entry.track, entry.intro?.path);
   if (state.queueCurrent)
     state.current = playingIntro()
       ? byPath.get(state.current.path) ?? state.current
@@ -563,7 +565,7 @@ function renderLists() {
       const intros = index != null ? introsBySong.get(track.id) : null;
       if (intros?.length) {
         const entry = state.queue[index];
-        // One chip per intro: tap the label to choose it (tap again for none), ▶ to play it.
+        // One chip per intro: tap the label to choose it, ▶ to play it.
         const list = make("div", "", "queue-intros");
         list.setAttribute("role", "group");
         list.setAttribute("aria-label", `Intros for ${track.title}`);
@@ -588,12 +590,12 @@ function renderLists() {
           play.setAttribute("aria-label", `Play ${name}, then ${track.title}`);
           play.title = `${intro.path} — Play this intro, then the song`;
           const pick = make("button", short, "intro-pick");
-          pick.dataset.action = "toggle-intro";
+          pick.dataset.action = "choose-intro";
           pick.dataset.index = index;
           pick.dataset.track = intro.id;
           pick.setAttribute("aria-pressed", String(chosen));
           pick.setAttribute("aria-label", `${name} before ${track.title}`);
-          pick.title = chosen ? `${name} plays first. Tap for no intro.` : `Play ${name} first`;
+          pick.title = `${chosen ? "Chosen" : "Choose"}: ${name} plays first in Intro mode`;
           chip.append(play, pick);
           list.append(chip);
         }
@@ -1297,7 +1299,6 @@ async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
   const rows = tsvParse(text.replace(/^\uFEFF/, ""));
   // Columns are found by name. Unknown (newer) columns are ignored here and
   // written back unchanged, so older and newer versions can share one file.
-  const hasIntros = rows.columns.includes("intro");
   const extraColumns = rows.columns.filter((column) => !QUEUE_COLUMNS.includes(column));
   if (
     !rows.columns.includes("path") ||
@@ -1333,11 +1334,7 @@ async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
         : queueEntry(track);
     entry.track = track;
     entry.extra = Object.fromEntries(extraColumns.map((column) => [column, row[column] ?? ""]));
-    if (hasIntros) {
-      const intro = row.intro && byPath.get(row.intro);
-      if (row.intro && !intro) skipped.push(`queue.tsv: missing intro ${row.intro}`);
-      entry.intro = intro || null;
-    } else if (entry.intro) entry.intro = byPath.get(entry.intro.path) ?? null;
+    entry.intro = chooseIntro(track, row.intro || entry.intro?.path);
     entry.played =
       row.status === "played" ||
       (row.status === "current" && (entry.played || !activeStart));
@@ -1364,8 +1361,8 @@ function saveQueue() {
   const persisted = state.queue.filter(
     ({ track }) => !track.id.startsWith("launch:"),
   );
-  // The intro column appears only once intros exist: blank means "no intro".
-  const withIntros = persisted.some((entry) => entry.intro || introsBySong.has(entry.track.id));
+  // The intro column appears only once queued songs have intros.
+  const withIntros = persisted.some((entry) => entry.intro);
   const text = persisted.length
     ? objectsToTsv(
         persisted.map((entry) => ({
@@ -1862,18 +1859,15 @@ async function dispatch(command) {
       break;
     }
     case "play-intro":
-    case "toggle-intro": {
+    case "choose-intro": {
       const entry = state.queue[Number(index)];
       const intro = entry && introsBySong.get(entry.track.id)?.find((item) => item.id === track?.id);
       if (!intro) throw new Error("Intro not found. Refresh your library.");
-      queueDirty = true;
-      if (action === "toggle-intro") {
-        entry.intro = entry.intro?.path === intro.path ? null : intro;
-        break;
-      }
-      // Clicking an intro chooses and plays it, then its song, in any mode.
       entry.intro = intro;
-      await startTrack(intro, { entry, remember: entry !== state.queueCurrent, trigger: "intro-click" });
+      queueDirty = true;
+      // Clicking an intro's ▶ chooses and plays it, then its song, in any mode.
+      if (action === "play-intro")
+        await startTrack(intro, { entry, remember: entry !== state.queueCurrent, trigger: "intro-click" });
       break;
     }
     case "intro":

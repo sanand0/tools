@@ -2640,13 +2640,9 @@ describe("music player integration", () => {
       "Chandramukhi.mp3", chosen.split("/").pop(), "Chandramukhi.mp3",
     ]);
 
-    // Tapping the chosen chip clears it (no intro, persisted as a blank).
+    // Choosing a chip is radio-like and persisted; Intro mode off plays the song alone.
+    await window.music.control({ action: "intro", value: false });
     await window.music.control({ action: "queue-track", track: "Tamil/Chandramukhi.mp3" });
-    picks().find((pick) => pick.getAttribute("aria-pressed") === "true").click();
-    await waitFor(() => window.music.getQueue()[2].intro === null);
-    await waitFor(() => !picks().some((pick) => pick.getAttribute("aria-pressed") === "true"));
-    expect((await root.getFileHandle("queue.tsv")).text.split("\n").slice(0, 1)).toEqual(["path\tstatus\tintro"]);
-    expect((await root.getFileHandle("queue.tsv")).text).toContain("Tamil/Chandramukhi.mp3\tnext\t\n");
     await window.music.control({ action: "next" });
     expect(window.music.getState()).toMatchObject({ current: "Tamil/Chandramukhi.mp3", queueIndex: 2 });
     picks()[1].click();
@@ -2656,9 +2652,13 @@ describe("music player integration", () => {
     await waitFor(() => window.music.getQueue()[2].intro === "Intro/Chandramukhi.Intro 1.mp3");
     picks()[1].click();
     await waitFor(() => window.music.getQueue()[2].intro === "Intro/Chandramukhi.intro 2.mp3");
+    picks()[1].click();
+    await flush();
+    expect(window.music.getQueue()[2].intro).toBe("Intro/Chandramukhi.intro 2.mp3");
+    const queueFile = await root.getFileHandle("queue.tsv");
+    await waitFor(() => queueFile.text.includes("Tamil/Chandramukhi.mp3\tcurrent\tIntro/Chandramukhi.intro 2.mp3\n"));
 
     // Clicking an intro plays it even with Intro mode off, then its song.
-    await window.music.control({ action: "intro", value: false });
     introRows()[0].querySelector(".intro-play").click();
     await waitFor(() => window.music.getState().current === "Intro/Chandramukhi.Intro 1.mp3");
     expect(window.music.getQueue()[2].intro).toBe("Intro/Chandramukhi.Intro 1.mp3");
@@ -2681,6 +2681,31 @@ describe("music player integration", () => {
     await waitFor(() => document.querySelector("#count")?.textContent === "3 tracks");
     expect(window.music.getQueue().map(({ intro }) => intro)).toEqual(before);
     expect(window.music.getState().intro).toBe(false);
+  });
+
+  it("plays intros found after songs were queued, whenever Intro mode is on", async () => {
+    await root.getFileHandle("queue.tsv", { create: true }).then(async (handle) => {
+      const writer = await handle.createWritable();
+      await writer.write("path\tstatus\tintro\nTamil/Chandramukhi.mp3\tnext\t\n");
+      await writer.close();
+    });
+    await connect();
+    await window.music.control({ action: "queue-track", track: "Tamil/Second.ogg" });
+    expect(window.music.getQueue().map(({ intro }) => intro)).toEqual([null, null]);
+    // A refresh finds intros for both queued songs, including the blank queue.tsv row.
+    root.children.push(directoryHandle("Intro", [
+      fileHandle("Chandramukhi.Intro 1.mp3", "intro"),
+      fileHandle("Second.Intro 1.mp3", "intro"),
+    ]));
+    await window.music.control({ action: "refresh" });
+    await waitFor(() => window.music.getQueue()[1]?.intro === "Intro/Second.Intro 1.mp3");
+    expect(window.music.getQueue()[0].intro).toBe("Intro/Chandramukhi.Intro 1.mp3");
+    await window.music.control({ action: "intro", value: true });
+    await window.music.control({ action: "play-queue", index: 1 });
+    expect(window.music.getState()).toMatchObject({ current: "Intro/Second.Intro 1.mp3", playingIntro: true });
+    await window.music.control({ action: "intro", value: false });
+    await window.music.control({ action: "play-queue", index: 0 });
+    expect(window.music.getState()).toMatchObject({ current: "Tamil/Chandramukhi.mp3", playingIntro: false });
   });
 
   it("steps Next and Previous through intros like songs and keeps unknown queue.tsv columns", async () => {
