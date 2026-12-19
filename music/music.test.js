@@ -58,6 +58,8 @@ import {
   searchTracks,
   shuffled,
   sortTracks,
+  findIntros,
+  introLabel,
 } from "./library.js";
 
 const browser = new Browser({
@@ -341,6 +343,31 @@ describe("music library data helpers", () => {
     expect(
       resolveM3U("A/shared.mp3\nshared.mp3\n", "Lists/x.m3u", rows).missing,
     ).toEqual(["shared.mp3"]);
+  });
+
+  it("matches intros by song filename, any folder, case and extension", () => {
+    const rows = [
+      "Don.Bae.mp3",
+      "Don.Bae.Intro.mp3",
+      "Don.Bae.Intro 3.mp3",
+      "Intros/Don.Bae.intro 10.mp3",
+      "Something/Else/Don.Bae.intro abc.m4a",
+      "Don.Bae.Introduction.mp3",
+      "Don.Baez.Intro.mp3",
+      "Uttama Villan.Uttaman Introduction (Villuppattu).mp3",
+      "Orphan.Intro 1.mp3",
+    ].map((path) => track(path, { path, name: path.split("/").pop() }));
+    const intros = findIntros(rows);
+    expect([...intros.keys()]).toEqual(["Don.Bae.mp3"]);
+    expect(intros.get("Don.Bae.mp3").map(({ path }) => path)).toEqual([
+      "Don.Bae.Intro 3.mp3",
+      "Don.Bae.Intro.mp3",
+      "Intros/Don.Bae.intro 10.mp3",
+      "Something/Else/Don.Bae.intro abc.m4a",
+    ]);
+    expect(intros.get("Don.Bae.mp3").map(introLabel)).toEqual([
+      "Intro 3", "Intro", "intro 10", "intro abc",
+    ]);
   });
 
   it("shuffles a copy and emits a local ISO timestamp with offset", () => {
@@ -2555,6 +2582,141 @@ describe("music player integration", () => {
     row.click();
     await waitFor(() => window.music.getState().selected === "Tamil/Extra-204.mp3");
     expect(row.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("plays a chosen intro before its song in Intro mode and keeps intros out of the library", async () => {
+    root.children.push(
+      directoryHandle("Intro", [
+        fileHandle("Chandramukhi.Intro 1.mp3", "intro"),
+        fileHandle("Chandramukhi.intro 2.mp3", "intro"),
+      ]),
+      fileHandle("Orphan.Intro 1.mp3", "orphan"),
+    );
+    nativeAudio();
+    document.querySelector('#menu [data-action="reconnect"]').click();
+    await waitFor(() => document.querySelector("#count")?.textContent === "3 tracks");
+    const rows = () => [...document.querySelectorAll("#library-body tr")];
+    expect(rows().map((row) => row.dataset.id)).not.toContain("Intro/Chandramukhi.Intro 1.mp3");
+    expect(rows().map((row) => row.dataset.id)).toContain("Orphan.Intro 1.mp3");
+    const pill = (id) => rows().find((row) => row.dataset.id === id)
+      .querySelector('[data-column="intros"] .intro-pill')?.textContent;
+    expect(pill("Tamil/Chandramukhi.mp3")).toBe("2");
+    expect(pill("Tamil/Second.ogg")).toBeUndefined();
+    // Intros are a narrow, sortable column.
+    expect(document.querySelector("th.intros-column button").getAttribute("aria-label")).toBe("Sort by intros");
+    await window.music.control({ action: "sort", value: "intros" });
+    await window.music.control({ action: "sort", value: "intros" });
+    expect(rows()[0].dataset.id).toBe("Tamil/Chandramukhi.mp3");
+
+    // Off by default: the song plays without its intro, but the queue lists them.
+    expect(window.music.getState().intro).toBe(false);
+    await window.music.control({ action: "play-track", track: "Tamil/Chandramukhi.mp3" });
+    expect(window.music.getState()).toMatchObject({ current: "Tamil/Chandramukhi.mp3", playingIntro: false });
+    const queued = window.music.getQueue()[0];
+    expect(queued.intros).toEqual(["Intro/Chandramukhi.Intro 1.mp3", "Intro/Chandramukhi.intro 2.mp3"]);
+    expect(queued.intros).toContain(queued.intro);
+    const introRows = () => [...document.querySelectorAll("#queue-list > li")].at(-1).querySelectorAll(".intro-chip");
+    const picks = () => [...introRows()].map((chip) => chip.querySelector(".intro-pick"));
+    expect(introRows()).toHaveLength(2);
+    expect(picks().map((pick) => pick.textContent)).toEqual(["1", "2"]);
+    expect(picks().filter((pick) => pick.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+
+    // Intro mode: a newly started song begins with its chosen intro, then the song follows.
+    document.querySelector("#intro").click();
+    await waitFor(() => window.music.getState().intro);
+    expect(document.querySelector("#intro").getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(window.localStorage.getItem("music-preferences")).intro).toBe(true);
+    await window.music.control({ action: "queue-track", track: "Tamil/Chandramukhi.mp3" });
+    const chosen = window.music.getQueue()[1].intro;
+    await window.music.control({ action: "next" });
+    expect(window.music.getState()).toMatchObject({ current: chosen, playingIntro: true, queueIndex: 1 });
+    expect(document.querySelector("#now-title").textContent).toBe("Intro · Athithom");
+    expect(window.navigator.mediaSession.metadata.title).toBe("Intro · Athithom");
+    expect(introRows()[0].closest(".queue-row").classList.contains("current")).toBe(true);
+    await window.music.control({ action: "next", ended: true });
+    expect(window.music.getState()).toMatchObject({ current: "Tamil/Chandramukhi.mp3", playingIntro: false, queueIndex: 1 });
+    await waitFor(() => history.text.split("\n").filter(Boolean).length === 3);
+    expect(history.text.split("\n").filter(Boolean).map((line) => line.split("\t")[1])).toEqual([
+      "Chandramukhi.mp3", chosen.split("/").pop(), "Chandramukhi.mp3",
+    ]);
+
+    // Tapping the chosen chip clears it (no intro, persisted as a blank).
+    await window.music.control({ action: "queue-track", track: "Tamil/Chandramukhi.mp3" });
+    picks().find((pick) => pick.getAttribute("aria-pressed") === "true").click();
+    await waitFor(() => window.music.getQueue()[2].intro === null);
+    await waitFor(() => !picks().some((pick) => pick.getAttribute("aria-pressed") === "true"));
+    expect((await root.getFileHandle("queue.tsv")).text.split("\n").slice(0, 1)).toEqual(["path\tstatus\tintro"]);
+    expect((await root.getFileHandle("queue.tsv")).text).toContain("Tamil/Chandramukhi.mp3\tnext\t\n");
+    await window.music.control({ action: "next" });
+    expect(window.music.getState()).toMatchObject({ current: "Tamil/Chandramukhi.mp3", queueIndex: 2 });
+    picks()[1].click();
+    await waitFor(() => window.music.getQueue()[2].intro === "Intro/Chandramukhi.intro 2.mp3");
+    await waitFor(() => introRows()[1].classList.contains("chosen"));
+    picks()[0].click();
+    await waitFor(() => window.music.getQueue()[2].intro === "Intro/Chandramukhi.Intro 1.mp3");
+    picks()[1].click();
+    await waitFor(() => window.music.getQueue()[2].intro === "Intro/Chandramukhi.intro 2.mp3");
+
+    // Clicking an intro plays it even with Intro mode off, then its song.
+    await window.music.control({ action: "intro", value: false });
+    introRows()[0].querySelector(".intro-play").click();
+    await waitFor(() => window.music.getState().current === "Intro/Chandramukhi.Intro 1.mp3");
+    expect(window.music.getQueue()[2].intro).toBe("Intro/Chandramukhi.Intro 1.mp3");
+    await window.music.control({ action: "next" });
+    expect(window.music.getState()).toMatchObject({ current: "Tamil/Chandramukhi.mp3", queueIndex: 2 });
+
+    // Intro mode off skips intros; similar picks never include intros.
+    await window.music.control({ action: "play-queue", index: 1 });
+    expect(window.music.getState().current).toBe("Tamil/Chandramukhi.mp3");
+    expect(window.music.findSimilar("Tamil/Chandramukhi.mp3").map(({ id }) => id))
+      .not.toContain("Intro/Chandramukhi.Intro 1.mp3");
+
+    // Chosen intros survive a reload through queue.tsv.
+    const before = window.music.getQueue().map(({ intro }) => intro);
+    await window.music.control({ action: "pause" });
+    await page.close();
+    ({ window, document } = await loadPlayer());
+    window.showDirectoryPicker = async () => root;
+    document.querySelector('#menu [data-action="reconnect"]').click();
+    await waitFor(() => document.querySelector("#count")?.textContent === "3 tracks");
+    expect(window.music.getQueue().map(({ intro }) => intro)).toEqual(before);
+    expect(window.music.getState().intro).toBe(false);
+  });
+
+  it("steps Next and Previous through intros like songs and keeps unknown queue.tsv columns", async () => {
+    root.children.push(directoryHandle("Intro", [fileHandle("Second.Intro 1.mp3", "intro")]));
+    await root.getFileHandle("queue.tsv", { create: true }).then(async (handle) => {
+      const writer = await handle.createWritable();
+      await writer.write("rating\tpath\tstatus\tfuture\nfive\tTamil/Chandramukhi.mp3\tnext\tx y\nfour\tTamil/Second.ogg\tnext\t\n");
+      await writer.close();
+    });
+    await connect();
+    expect(document.querySelector("#alerts").textContent).not.toContain("queue.tsv");
+    expect(window.music.getQueue().map(({ id, intro }) => [id, intro])).toEqual([
+      ["Tamil/Chandramukhi.mp3", null],
+      ["Tamil/Second.ogg", "Intro/Second.Intro 1.mp3"],
+    ]);
+    await window.music.control({ action: "intro", value: true });
+    const audio = document.querySelector("#audio");
+    const step = async (action) => {
+      await window.music.control({ action });
+      audio.dispatchEvent(new window.Event("playing"));
+      return window.music.getState().current;
+    };
+    expect(await step("next")).toBe("Tamil/Chandramukhi.mp3");
+    expect(await step("next")).toBe("Intro/Second.Intro 1.mp3");
+    expect(await step("next")).toBe("Tamil/Second.ogg");
+    expect(await step("previous")).toBe("Intro/Second.Intro 1.mp3");
+    expect(await step("previous")).toBe("Tamil/Chandramukhi.mp3");
+    expect(await step("next")).toBe("Intro/Second.Intro 1.mp3");
+    // Outside Intro mode, Previous skips intros.
+    expect(await step("next")).toBe("Tamil/Second.ogg");
+    await window.music.control({ action: "intro", value: false });
+    expect(await step("previous")).toBe("Tamil/Chandramukhi.mp3");
+    const saved = (await root.getFileHandle("queue.tsv")).text;
+    expect(saved).toBe(
+      "path\tstatus\tintro\trating\tfuture\nTamil/Chandramukhi.mp3\tcurrent\t\tfive\tx y\nTamil/Second.ogg\tplayed\tIntro/Second.Intro 1.mp3\tfour\t\n",
+    );
   });
 
   it("closes the track info dialog with Escape and restores the library focus", async () => {

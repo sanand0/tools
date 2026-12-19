@@ -11,6 +11,8 @@ import {
   localTimestamp,
   similarity,
   pickSimilarTracks,
+  findIntros,
+  introLabel,
 } from "./library.js";
 
 import { tsvParse, objectsToTsv } from "../common/csv.js";
@@ -80,6 +82,7 @@ const KEYBOARD_SHORTCUTS = [
     action: "mute",
   },
   { keys: "R", description: "Cycle repeat off → all → one", action: "repeat" },
+  { keys: "N", description: "Toggle Intro mode: play each song's chosen intro first", action: "intro" },
   {
     keys: "I",
     description: "Show info for the selected library song",
@@ -134,6 +137,7 @@ const state = {
   sort: null,
   direction: "asc",
   repeat: ["off", "all", "one"].includes(prefs.repeat) ? prefs.repeat : "off",
+  intro: !!prefs.intro,
   speed: speeds.includes(prefs.speed) ? prefs.speed : 1,
   volume: Number.isFinite(prefs.volume)
     ? Math.min(1, Math.max(0, prefs.volume))
@@ -190,7 +194,35 @@ const publicTrack = (track) =>
     ),
   );
 const queueIndex = () => state.queue.indexOf(state.queueCurrent);
-const queueEntry = (track, trigger = null) => ({ track, played: false, trigger });
+// Intros (e.g. "Intro/Film.Song.Intro 2.mp3") belong to songs, not the library list.
+let introsBySong = new Map(), introIds = new Set();
+function indexIntros(tracks) {
+  introsBySong = findIntros(tracks);
+  introIds = new Set([...introsBySong.values()].flat().map((track) => track.id));
+  for (const track of tracks) track.intros = introsBySong.get(track.id)?.length || "";
+}
+const pickIntro = (track) => {
+  const intros = introsBySong.get(track.id);
+  return intros?.length ? intros[Math.floor(Math.random() * intros.length)] : null;
+};
+const queueEntry = (track, trigger = null) => ({ track, played: false, trigger, intro: pickIntro(track) });
+// Paths survive rescans; object identity does not.
+const playingIntro = () =>
+  !!state.queueCurrent && !!state.current && state.current.path !== state.queueCurrent.track.path;
+const shownTrack = () => (playingIntro() ? state.queueCurrent.track : state.current);
+const shownTitle = () => `${playingIntro() ? "Intro · " : ""}${shownTrack()?.title || ""}`;
+// Starting a queue entry plays its chosen intro first in Intro mode.
+const startEntry = (entry, options = {}) =>
+  startTrack(state.intro && entry.intro ? entry.intro : entry.track, { ...options, entry });
+// After a rescan, keep a playing intro current so its song still follows.
+function syncCurrent(byPath) {
+  for (const entry of state.queue)
+    if (entry.intro) entry.intro = byPath.get(entry.intro.path) ?? null;
+  if (state.queueCurrent)
+    state.current = playingIntro()
+      ? byPath.get(state.current.path) ?? state.current
+      : state.queueCurrent.track;
+}
 const queueStatus = (entry) =>
   entry === state.queueCurrent ? "current" : entry.played ? "played" : "next";
 const volumeToAudio = (value) => value ** 1.2;
@@ -223,7 +255,7 @@ function restoreResume() {
   } catch { /* Optional storage. */ }
 }
 function rememberPosition() {
-  if (!state.current || !activeStart?.logged) return;
+  if (!state.current || !activeStart?.logged || playingIntro()) return;
   const position = audio.currentTime;
   const duration = Number.isFinite(audio.duration)
     ? audio.duration
@@ -252,6 +284,8 @@ const getState = () => ({
   folder: state.folder?.name ?? null,
   filter: state.query,
   playlist: state.playlist,
+  intro: state.intro,
+  playingIntro: playingIntro(),
 });
 function notify() {
   window.dispatchEvent(new CustomEvent("music-state", { detail: getState() }));
@@ -265,6 +299,7 @@ function savePreferences() {
         volume: state.volume,
         muted: state.muted,
         repeat: state.repeat,
+        intro: state.intro,
         theme: document.documentElement.dataset.bsTheme,
       }),
     );
@@ -356,7 +391,7 @@ function visibleTracks() {
     : state.tracks;
   if (source === visibleCacheSource && state.query === visibleCacheQuery)
     return state.sort ? sortTracks(visibleCache, state.sort, state.direction) : visibleCache;
-  const found = searchTracks(source, state.query);
+  const found = searchTracks(source, state.query).filter((track) => !introIds.has(track.id));
   visibleCacheSource = source;
   visibleCacheQuery = state.query;
   visibleCache = found;
@@ -390,10 +425,16 @@ function renderLibrary() {
         "aria-sort",
         state.direction === "asc" ? "ascending" : "descending",
       );
-    const button = make(
-      "button",
-      `${column.label}${state.sort === column.key ? (state.direction === "asc" ? " ↑" : " ↓") : ""}`,
-    );
+    const arrow = state.sort === column.key ? (state.direction === "asc" ? " ↑" : " ↓") : "";
+    const button = make("button", column.key === "intros" ? arrow : `${column.label}${arrow}`);
+    if (column.key === "intros") {
+      const icon = make("i", "", "bi bi-mic-fill");
+      icon.setAttribute("aria-hidden", "true");
+      button.prepend(icon);
+      button.setAttribute("aria-label", `Sort by intros${arrow ? (arrow === " ↑" ? ", ascending" : ", descending") : ""}`);
+      button.title = "Intros: number of intros for each song. Click to sort.";
+      cell.classList.add("intros-column");
+    }
     button.dataset.action = "sort";
     button.dataset.value = column.key;
     cell.append(button);
@@ -406,16 +447,20 @@ function renderLibrary() {
     row.tabIndex = -1;
     row.dataset.id = track.id;
     row.classList.toggle("selected", track.id === state.selected);
-    row.classList.toggle("current", track.id === state.current?.id);
+    row.classList.toggle("current", track.id === shownTrack()?.id);
     row.setAttribute("aria-selected", String(track.id === state.selected));
     for (const column of columns) {
       const value =
         column.key === "duration"
           ? durationLabel(track.duration)
           : track[column.key] || "";
-      const cell = make("td", value);
+      const cell = make("td", column.key === "intros" ? "" : value);
       cell.dataset.column = column.key;
       cell.title = `${track[column.key] || ""} — Double-click to play now; right-click for actions or filter`;
+      if (column.key === "intros" && value) {
+        cell.append(make("span", value, "intro-pill"));
+        cell.title = `${value} intro${value > 1 ? "s" : ""} — Double-click to play now`;
+      }
       row.append(cell);
     }
     const actions = make("td", "", "row-actions");
@@ -435,7 +480,7 @@ function renderLibrary() {
   });
   $("library-body").replaceChildren(...rows);
   $("count").textContent =
-    `${visible.length.toLocaleString()}${state.query || state.playlist ? ` / ${state.tracks.length.toLocaleString()}` : ""} tracks`;
+    `${visible.length.toLocaleString()}${state.query || state.playlist ? ` / ${(state.tracks.length - introIds.size).toLocaleString()}` : ""} tracks`;
   $("welcome").hidden = !!state.folder;
   $("library-scroll").hidden = !state.folder;
   $("empty").hidden = visible.length > 0;
@@ -515,6 +560,47 @@ function renderLists() {
         ),
       );
       row.append(artwork(track), label);
+      const intros = index != null ? introsBySong.get(track.id) : null;
+      if (intros?.length) {
+        const entry = state.queue[index];
+        // One chip per intro: tap the label to choose it (tap again for none), ▶ to play it.
+        const list = make("div", "", "queue-intros");
+        list.setAttribute("role", "group");
+        list.setAttribute("aria-label", `Intros for ${track.title}`);
+        const mic = make("i", "", "bi bi-mic-fill");
+        mic.setAttribute("aria-hidden", "true");
+        list.append(mic);
+        for (const intro of intros) {
+          const name = introLabel(intro);
+          const short = name.replace(/^intro\s*/i, "") || name;
+          const chosen = entry.intro?.path === intro.path;
+          const playing = !!current && state.current?.path === intro.path;
+          const chip = make("span", "", "intro-chip");
+          chip.classList.toggle("chosen", chosen);
+          chip.classList.toggle("playing", playing);
+          const play = make("button", "", "intro-play");
+          const icon = make("i", "", `bi bi-${playing ? "soundwave" : "play-fill"}`);
+          icon.setAttribute("aria-hidden", "true");
+          play.append(icon);
+          play.dataset.action = "play-intro";
+          play.dataset.index = index;
+          play.dataset.track = intro.id;
+          play.setAttribute("aria-label", `Play ${name}, then ${track.title}`);
+          play.title = `${intro.path} — Play this intro, then the song`;
+          const pick = make("button", short, "intro-pick");
+          pick.dataset.action = "toggle-intro";
+          pick.dataset.index = index;
+          pick.dataset.track = intro.id;
+          pick.setAttribute("aria-pressed", String(chosen));
+          pick.setAttribute("aria-label", `${name} before ${track.title}`);
+          pick.title = chosen ? `${name} plays first. Tap for no intro.` : `Play ${name} first`;
+          chip.append(play, pick);
+          list.append(chip);
+        }
+        const main = make("div", "", "queue-main");
+        label.replaceWith(main);
+        main.append(label, list);
+      }
       if (index != null) {
         row.dataset.index = index;
         row.draggable = true;
@@ -540,22 +626,23 @@ function renderLists() {
   }
 }
 function renderPlayer() {
-  if (state.current) {
-    $("now-title").textContent = state.current.title;
+  const shown = shownTrack();
+  if (shown) {
+    $("now-title").textContent = shownTitle();
     $("now-title").title = state.current.path;
-    $("now-album").textContent = [state.current.album, state.current.year]
+    $("now-album").textContent = [shown.album, shown.year]
       .filter(Boolean)
       .join(" · ");
     $("now-album").title = $("now-album").textContent;
     $("now-detail").textContent =
       [
-        state.current.artist,
-        state.current.composer && `Composer: ${state.current.composer}`,
+        shown.artist,
+        shown.composer && `Composer: ${shown.composer}`,
       ]
         .filter(Boolean)
-        .join(" · ") || state.current.path;
+        .join(" · ") || shown.path;
     $("now-detail").title = $("now-detail").textContent;
-    $("artwork").style.setProperty("--hue", hue(state.current));
+    $("artwork").style.setProperty("--hue", hue(shown));
   } else {
     $("now-title").textContent = "Choose something good";
     $("now-album").textContent = "";
@@ -570,6 +657,9 @@ function renderPlayer() {
   $("repeat").classList.toggle("active", state.repeat !== "off");
   $("repeat").setAttribute("aria-label", `Repeat: ${state.repeat}`);
   $("repeat").title = `Repeat: ${state.repeat} (R)`;
+  $("intro").classList.toggle("active", state.intro);
+  $("intro").setAttribute("aria-pressed", String(state.intro));
+  $("intro").title = `Intro mode: ${state.intro ? "on — songs start with their chosen intro" : "off — intros play only when clicked"} (N)`;
   $("speed").value = state.speed;
   $("volume").value = state.volume;
   $("volume-label").textContent = `${Math.round(state.volume * 100)}%`;
@@ -1015,10 +1105,12 @@ async function refresh({ cached = false } = {}) {
       catch { return []; }
     });
     rememberEventRows(loadedEvents);
+    indexIntros(library.tracks);
     let byPath = new Map(library.tracks.map((track) => [track.path, track]));
     // An externally edited queue may reference newly added files.
     if (!(await readQueue(folder, byPath, library.skipped, !!snapshot))) {
       library = await scanLibrary(folder);
+      indexIntros(library.tracks);
       byPath = new Map(library.tracks.map((track) => [track.path, track]));
       await readQueue(folder, byPath, library.skipped);
     }
@@ -1085,9 +1177,10 @@ async function refresh({ cached = false } = {}) {
             !removed.includes(entry) || (entry === state.queueCurrent && activeStart));
           if (state.queueCurrent && !state.queue.includes(state.queueCurrent))
             stopCurrent();
+          indexIntros(fresh.tracks);
           for (const entry of state.queue)
             entry.track = live.get(entry.track.path) ?? entry.track;
-          if (state.queueCurrent) state.current = state.queueCurrent.track;
+          syncCurrent(live);
           state.past = state.past.filter((entry) => state.queue.includes(entry));
           showLibrary(folder, fresh);
           cacheLibrary(folder, fresh);
@@ -1155,7 +1248,7 @@ function stopBridge() {
 }
 function updateBridge() {
   const remaining = (audio.duration - audio.currentTime) / (audio.playbackRate || 1);
-  const following = state.repeat !== "off" || queueIndex() + 1 < state.queue.length;
+  const following = playingIntro() || state.repeat !== "off" || queueIndex() + 1 < state.queue.length;
   if (
     document.visibilityState === "hidden" &&
     !audio.paused &&
@@ -1179,6 +1272,7 @@ function stopCurrent() {
   state.queueCurrent = null;
   mediaPosition();
 }
+const QUEUE_COLUMNS = ["path", "status", "intro"];
 async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
   let text;
   try {
@@ -1196,15 +1290,18 @@ async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
     });
     if (state.queueCurrent && !state.queue.includes(state.queueCurrent))
       stopCurrent();
-    if (state.queueCurrent) state.current = state.queueCurrent.track;
+    syncCurrent(byPath);
     if (error.name === "NotFoundError" && state.queue.length) queueDirty = true;
     return true;
   }
   const rows = tsvParse(text.replace(/^\uFEFF/, ""));
+  // Columns are found by name. Unknown (newer) columns are ignored here and
+  // written back unchanged, so older and newer versions can share one file.
+  const hasIntros = rows.columns.includes("intro");
+  const extraColumns = rows.columns.filter((column) => !QUEUE_COLUMNS.includes(column));
   if (
-    rows.columns.length !== 2 ||
-    rows.columns[0] !== "path" ||
-    rows.columns[1] !== "status" ||
+    !rows.columns.includes("path") ||
+    !rows.columns.includes("status") ||
     rows.some(
       (row) => !row.path || !["played", "current", "next"].includes(row.status),
     ) ||
@@ -1235,6 +1332,12 @@ async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
         ? previous[index]
         : queueEntry(track);
     entry.track = track;
+    entry.extra = Object.fromEntries(extraColumns.map((column) => [column, row[column] ?? ""]));
+    if (hasIntros) {
+      const intro = row.intro && byPath.get(row.intro);
+      if (row.intro && !intro) skipped.push(`queue.tsv: missing intro ${row.intro}`);
+      entry.intro = intro || null;
+    } else if (entry.intro) entry.intro = byPath.get(entry.intro.path) ?? null;
     entry.played =
       row.status === "played" ||
       (row.status === "current" && (entry.played || !activeStart));
@@ -1247,8 +1350,9 @@ async function readQueue(folder, byPath, skipped, checkSnapshot = false) {
   for (const { entry, index } of sessionOnly)
     state.queue.splice(Math.min(index, state.queue.length), 0, entry);
   if (oldCurrent !== restored && activeStart) stopCurrent();
+  const intro = restored && restored === oldCurrent && playingIntro() ? state.current : null;
   state.queueCurrent = restored;
-  state.current = restored?.track || null;
+  state.current = intro ? byPath.get(intro.path) ?? intro : restored?.track || null;
   state.past = state.past.filter((entry) => state.queue.includes(entry));
   queueDirty = false;
   return true;
@@ -1260,11 +1364,15 @@ function saveQueue() {
   const persisted = state.queue.filter(
     ({ track }) => !track.id.startsWith("launch:"),
   );
+  // The intro column appears only once intros exist: blank means "no intro".
+  const withIntros = persisted.some((entry) => entry.intro || introsBySong.has(entry.track.id));
   const text = persisted.length
     ? objectsToTsv(
         persisted.map((entry) => ({
           path: entry.track.path,
           status: queueStatus(entry),
+          ...(withIntros && { intro: entry.intro?.path ?? "" }),
+          ...entry.extra,
         })),
       ) + "\n"
     : "path\tstatus\n";
@@ -1360,7 +1468,8 @@ async function startTrack(
     if (Date.now() - point.updated >= 24 * 60 * 60 * 1000)
       resumePositions.delete(id);
   if (restart) resumePositions.delete(track.id);
-  const position = resumePositions.get(track.id)?.position || 0;
+  const isIntro = !!entry && track.path !== entry.track.path;
+  const position = isIntro ? 0 : resumePositions.get(track.id)?.position || 0;
   if (remember && state.current && activeStart?.logged)
     state.past.push(state.queueCurrent);
   audio.pause();
@@ -1414,7 +1523,9 @@ function prefetchNext() {
     state.repeat === "one"
       ? null
       : (state.queue[position] ?? (state.repeat === "all" ? state.queue[0] : null));
-  const track = entry?.track;
+  const track = playingIntro()
+    ? state.queueCurrent.track
+    : state.intro && entry?.intro ? entry.intro : entry?.track;
   prefetched = track?.handle
     ? { track, file: track.handle.getFile().catch(() => null) }
     : null;
@@ -1429,7 +1540,7 @@ function findSimilarTracks(seed, options) {
   );
   return pickSimilarTracks(
     seed,
-    state.tracks.filter((track) => !recent.has(track.id)),
+    state.tracks.filter((track) => !recent.has(track.id) && !introIds.has(track.id)),
     options,
   );
 }
@@ -1439,6 +1550,13 @@ async function next(ended = false, failed = false, trigger = "next") {
     const position = audio.currentTime || 0;
     recordEvent("skip", { track: state.current.name, track_id: state.current.id, position_seconds: position, percent_played: duration ? Math.round(position / duration * 1000) / 10 : null, queued_songs_left: Math.max(0, state.queue.length - queueIndex() - 1) });
   }
+  // An intro (ended, skipped or broken) leads into its own song.
+  if (playingIntro())
+    return startTrack(state.queueCurrent.track, {
+      entry: state.queueCurrent,
+      remember: false,
+      trigger: ended ? "intro" : trigger,
+    });
   if (!failed && ended && state.repeat === "one" && state.current)
     return startTrack(state.current, {
       remember: false,
@@ -1468,7 +1586,7 @@ async function next(ended = false, failed = false, trigger = "next") {
     }
     const entry = state.queue[position];
     try {
-      await startTrack(entry.track, { entry, trigger: entry.trigger || trigger });
+      await startEntry(entry, { trigger: entry.trigger || trigger });
       entry.trigger = null;
       if (skipped.length)
         report(
@@ -1527,7 +1645,7 @@ async function playM3U(path, options = {}) {
   queueDirty = true;
   state.past = [];
   savePreferences();
-  await startTrack(ordered[0], { entry: state.queue[0], remember: false, trigger: options.trigger || "M3U" });
+  await startEntry(state.queue[0], { remember: false, trigger: options.trigger || "M3U" });
   await saveQueue();
 }
 async function showInfo(track) {
@@ -1614,6 +1732,13 @@ async function dispatch(command) {
           restart: true,
           trigger: command.trigger || "click",
         });
+      } else if (state.intro && !playingIntro() && state.queueCurrent?.intro) {
+        // In Intro mode the chosen intro is the step before its song.
+        await startTrack(state.queueCurrent.intro, {
+          remember: false,
+          entry: state.queueCurrent,
+          trigger: command.trigger || "click",
+        });
       } else {
         const previous = state.past.pop();
         if (previous)
@@ -1682,10 +1807,15 @@ async function dispatch(command) {
       break;
     }
     case "play-track":
-      if (track && track.id === state.current?.id)
+      if (track && track.id === shownTrack()?.id)
         return dispatch({ action: "play" });
       flushSearchEvent();
-      await startTrack(track, { trigger: command.trigger || "click" });
+      if (!track) await startTrack(track);
+      else {
+        const entry = queueEntry(track);
+        state.queue.splice(queueIndex() + 1, 0, entry);
+        await startEntry(entry, { trigger: command.trigger || "click" });
+      }
       if (lastSearchEvent && track && lastSearchResultIds.has(track.id))
         recordEvent("search-result-play", { search_event_id: lastSearchEvent.id, track_id: track.id });
       break;
@@ -1727,10 +1857,29 @@ async function dispatch(command) {
         break;
       const queued = state.queue[position];
       if (queued === state.queueCurrent) return dispatch({ action: "play" });
-      await startTrack(queued.track, { entry: queued, trigger: queued.trigger || "queue" });
+      await startEntry(queued, { trigger: queued.trigger || "queue" });
       queued.trigger = null;
       break;
     }
+    case "play-intro":
+    case "toggle-intro": {
+      const entry = state.queue[Number(index)];
+      const intro = entry && introsBySong.get(entry.track.id)?.find((item) => item.id === track?.id);
+      if (!intro) throw new Error("Intro not found. Refresh your library.");
+      queueDirty = true;
+      if (action === "toggle-intro") {
+        entry.intro = entry.intro?.path === intro.path ? null : intro;
+        break;
+      }
+      // Clicking an intro chooses and plays it, then its song, in any mode.
+      entry.intro = intro;
+      await startTrack(intro, { entry, remember: entry !== state.queueCurrent, trigger: "intro-click" });
+      break;
+    }
+    case "intro":
+      state.intro = value == null ? !state.intro : value === true || value === "true" || value === "on";
+      savePreferences();
+      break;
     case "remove-queue":
     case "remove-above":
     case "remove-below": {
@@ -1780,7 +1929,7 @@ async function dispatch(command) {
       const entries = batch.map((item) => queueEntry(item));
       state.queue.push(...entries);
       queueDirty = true;
-      await startTrack(entries[0].track, { entry: entries[0], trigger: "play-any" });
+      await startEntry(entries[0], { trigger: "play-any" });
       break;
     }
     case "shuffle-visible": {
@@ -1790,7 +1939,7 @@ async function dispatch(command) {
       state.queue = tracks.map((item) => queueEntry(item));
       state.past = [];
       queueDirty = true;
-      await startTrack(tracks[0], { remember: false, entry: state.queue[0], trigger: "shuffle" });
+      await startEntry(state.queue[0], { remember: false, trigger: "shuffle" });
       break;
     }
     case "play-similar": {
@@ -2011,6 +2160,8 @@ window.music = {
       ...publicTrack(entry.track),
       status: queueStatus(entry),
       current: entry === state.queueCurrent,
+      intro: entry.intro?.path ?? null,
+      intros: (introsBySong.get(entry.track.id) ?? []).map(({ path }) => path),
     })),
   getHistory: ({ limit = 20 } = {}) =>
     (limit > 0 ? state.history.slice(-limit) : [])
@@ -2418,6 +2569,7 @@ document.addEventListener("keydown", (event) => {
       : {
           " ": "toggle",
           r: "repeat",
+          n: "intro",
           i: "show-info",
           m: "mute",
           "+": "volume-up",
@@ -2643,18 +2795,17 @@ function mediaPosition(updateSession = true) {
   );
   if (!navigator.mediaSession || !updateSession) return;
   const session = navigator.mediaSession;
-  if (!state.current) session.metadata = null;
+  const metadata = state.current && {
+    title: shownTitle(),
+    artist: shownTrack().artist || "",
+    album: shownTrack().album || "",
+  };
+  if (!metadata) session.metadata = null;
   else if (
     window.MediaMetadata &&
-    ["title", "artist", "album"].some(
-      (key) => session.metadata?.[key] !== (state.current[key] || ""),
-    )
+    Object.entries(metadata).some(([key, value]) => session.metadata?.[key] !== value)
   )
-    session.metadata = new MediaMetadata({
-      title: state.current.title || "",
-      artist: state.current.artist || "",
-      album: state.current.album || "",
-    });
+    session.metadata = new MediaMetadata(metadata);
   session.playbackState = state.current
     ? (audio.paused || audio.ended) && !bridgeSince
       ? "paused"

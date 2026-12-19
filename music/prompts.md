@@ -1,5 +1,36 @@
 # Prompts
 
+## Song intros, 19 Dec 2026
+
+<!--
+cd ~/code/tools/
+claude --model opus --effort medium
+-->
+
+Modify music/ to add an "Intro" option so that, when playing a song, if there in Intro song for it, that plays first.
+An intro song is a song with the same filename (except for the extension) but has a `.Intro *` after it in any case. For example:
+`Don.Bae.mp3` would match any of these as intros: `Don.Bae.Intro.mp3`, `Don.Bae.Intro 3.mp3`, `Intros\Don.Bae.intro 10.mp3`, `Something\Else\Don.Bae.intro abc.mp3`.
+Intro mode would play a random intro among the matched intros before the song.
+Intros are associated with the song itself and don't appear in the library as an independent song. But the library does show a count of the number of intros each song has in a visually noticeable way.
+When a song is added, the visual intro indicator is shown. The queue lists the intros for each song in a smaller font below the song. One of these is (randomly) selected when adding a song.
+Users can change which intro is played by selecting a different intro. Clicking the intro directly plays the intro. The selection checkbox toggles it.
+Intros are played before the song by default in Intro mode. They are skipped outside Intro mode, unless directly clicked.
+They are captured like regular songs in History, etc.
+Plan first. In case the functionality, design, user experience, etc. is unclear, ask me.
+Test it, let me try it before committing.
+
+---
+
+Make sure if we add more columns to queue.tsv in the future, it won't cause old versions to fail, i.e. ignore extra columns.
+In Intro mode, the next song button should jump to the next intro, then song, etc. and previous song, intro, etc. treating the intros like just another song before the actual song.
+The checkbox doesn't look good - and I guess the functionality is more like a radio button anyway. Is there a different UI we could use that keeps it easy to toggle - even on mobile - and uses space well?
+
+---
+
+Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
+
+<!-- claude --resume ae0639ba-7001-4f9f-b250-ca69f163376a -->
+
 ## Faster on mobile, 10 Dec 2026
 
 <!--

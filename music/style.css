@@ -568,8 +568,100 @@ ol {
   font-size: 9px;
   margin-left: 3px;
 }
-#repeat.active {
+#repeat.active,
+#intro.active {
   color: var(--accent);
+}
+#intro {
+  font-size: 14px;
+}
+#intro span {
+  font-size: 9px;
+  margin-left: 3px;
+}
+/* Intros: a narrow, sortable count column and a compact list under queued songs. */
+th.intros-column button {
+  padding: 12px 6px;
+}
+td[data-column="intros"] {
+  width: 1%;
+  padding: 9px 6px;
+  text-align: center;
+}
+.intro-pill {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--paper);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.queue-main {
+  flex: 1;
+  min-width: 0;
+}
+.queue-main .track-label {
+  width: 100%;
+}
+.queue-intros {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+/* A chip: ▶ plays the intro; the label chooses it (radio-like, tap again for none). */
+.intro-chip {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.intro-chip button {
+  border: 0;
+  background: none;
+  color: inherit;
+  min-height: 24px;
+  line-height: 1;
+}
+.intro-play {
+  padding: 0 4px 0 8px;
+}
+.intro-pick {
+  padding: 0 9px 0 3px;
+  max-width: 12em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.intro-chip.chosen {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--paper);
+  font-weight: 700;
+}
+.intro-chip button:hover {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.intro-chip.playing:not(.chosen) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  .intro-chip button {
+    min-height: 30px;
+  }
+  .intro-play {
+    padding-left: 10px;
+  }
+  .intro-pick {
+    padding-right: 12px;
+  }
 }
 .position-control {
   width: 100%;

@@ -3,6 +3,7 @@ import { csvParse } from "../common/csv.js";
 
 const LIBRARY_COLUMNS = [
   { key: "title", label: "Title", field: "TIT2" },
+  { key: "intros", label: "Intros" },
   { key: "artist", label: "Artist", field: "TPE1" },
   { key: "album", label: "Album", field: "TALB" },
   { key: "composer", label: "Composer", field: "TCOM" },
@@ -180,11 +181,39 @@ const sortTracks = (tracks, key, direction = "asc") =>
     .slice()
     .sort(
       (a, b) =>
-        (key === "duration"
+        (key === "duration" || key === "intros"
           ? (Number(a[key]) || 0) - (Number(b[key]) || 0)
           : collator.compare(String(a[key] ?? ""), String(b[key] ?? ""))) *
         (direction === "desc" ? -1 : 1),
     );
+// "Film.Song.Intro 2.m4a" (any folder, any case/extension) introduces "Film.Song.mp3".
+const INTRO_PATTERN = /^(.+)\.intro(?: .*)?$/i;
+const stem = (path) => basename(path).replace(/\.[^.]*$/, "");
+export function findIntros(tracks) {
+  const songs = new Map();
+  for (const track of tracks) {
+    const key = stem(track.path).toLowerCase();
+    if (!songs.has(key)) songs.set(key, []);
+    songs.get(key).push(track);
+  }
+  const intros = new Map();
+  for (const intro of tracks) {
+    const match = stem(intro.path).match(INTRO_PATTERN);
+    for (const song of (match && songs.get(match[1].toLowerCase())) || []) {
+      if (!intros.has(song.id)) intros.set(song.id, []);
+      intros.get(song.id).push(intro);
+    }
+  }
+  for (const list of intros.values())
+    list.sort((a, b) => collator.compare(a.path, b.path));
+  return intros;
+}
+// "Intro 2" from "Intro/Film.Song.Intro 2.mp3".
+function introLabel(intro) {
+  const name = stem(intro.path);
+  const match = name.match(INTRO_PATTERN);
+  return match ? name.slice(match[1].length + 1) : name;
+}
 export function resolveM3U(text, playlistPath, tracks, rootName = "") {
   const index = fileIndex(tracks);
   const parent = playlistPath.includes("/")
@@ -369,4 +398,11 @@ export function localTimestamp(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
 }
 
-export { LIBRARY_COLUMNS, AUDIO_PATTERN, normalize, sortTracks, similarity };
+export {
+  LIBRARY_COLUMNS,
+  AUDIO_PATTERN,
+  normalize,
+  sortTracks,
+  similarity,
+  introLabel,
+};
