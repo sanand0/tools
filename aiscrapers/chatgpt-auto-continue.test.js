@@ -7,7 +7,8 @@ import { loadFrom, sleep } from "../common/testutils.js";
 // Pure logic: load the bookmarklet into a bare context, with no DOM at all.
 const context = {};
 vm.runInNewContext(fs.readFileSync(path.join(import.meta.dirname, "chatgpt-auto-continue.js"), "utf8"), context);
-const { parseStatus, decide, newFlow, replyModel, describeModel, PROMPTS, SUFFIX, CONFIG } = context.chatgptAutoContinue;
+const { parseStatus, waitSeconds, decide, newFlow, replyModel, replyPath, mentionedApp, describeModel, PROMPTS, SUFFIX, CONFIG } =
+  context.chatgptAutoContinue;
 
 const reply = (status, body = "Did the step.\n\nSome findings here.") => `${body}\n\n${status}`;
 
@@ -30,6 +31,8 @@ describe("parseStatus", () => {
     ["Status: 🟢 Done", "DONE", ""],
     ["STATUS: 🟢 NEXT - word wins over emoji", "NEXT", "word wins over emoji"],
     ["STATUS: 🔴 BLOCKED - no access to the drive", "BLOCKED", "no access to the drive"],
+    ["STATUS: 🔵 WAIT 30s - build running", "WAIT", "30s - build running"],
+    ["STATUS: 🟣 TOOLS - read the 12 config files", "TOOLS", "read the 12 config files"],
   ])("reads %j", (line, status, detail) => {
     expect(parseStatus(reply(line))).toEqual({ status, detail });
   });
@@ -103,6 +106,23 @@ describe("decide", () => {
     expect(again).toMatchObject({ action: "stop" });
   });
 
+  it("waits for the number of seconds in a WAIT, within bounds", () => {
+    expect([waitSeconds("30s - build"), waitSeconds("2m - tests"), waitSeconds("90"), waitSeconds("- no number")]).toEqual([30, 120, 90, CONFIG.waitDefaultSec]);
+    expect([waitSeconds("1s"), waitSeconds("3000s")]).toEqual([CONFIG.waitMinSec, CONFIG.waitMaxSec]);
+    const result = decide(reply("STATUS: 🔵 WAIT 45s - index is building"), newFlow());
+    expect(result).toMatchObject({ action: "send", kind: "wait", waitMs: 45000 });
+    expect(result.prompt).toBe(PROMPTS.wait + SUFFIX);
+  });
+
+  it("stops after too many WAITs in a row", () => {
+    const results = replay(Array.from({ length: 4 }, () => reply("STATUS: 🔵 WAIT 30s - still running")), newFlow(), { maxWaits: 2 });
+    expect(results.map((r) => r.action)).toEqual(["send", "send", "stop", "stop"]);
+    const reset = replay([reply("STATUS: 🔵 WAIT 30s - a"), reply("STATUS: 🔵 NEXT - check output"), reply("STATUS: 🔵 WAIT 30s - b")], newFlow(), { maxWaits: 1 });
+    expect(reset.map((r) => r.action)).toEqual(["send", "send", "send"]);
+    const many = replay(Array.from({ length: 12 }, () => reply("STATUS: 🔵 WAIT 30s - long job")));
+    expect(many.map((r) => r.action).lastIndexOf("send")).toBe(CONFIG.maxWaits - 1);
+  });
+
   it("asks for a missing STATUS line once", () => {
     const [ask, stop] = replay(["Here is some work.", "More work, still no status."]);
     expect(ask).toMatchObject({ action: "send", kind: "format" });
@@ -148,6 +168,66 @@ describe("decide", () => {
     expect(CONFIG.maxTurns).toBe(30);
   });
 
+  describe("tools", () => {
+    const app = { mentionApp: "LocalMCP2" };
+    const NR = { path: "NR", tools: 0 };
+    /** Feed [text, meta] pairs through decide(). */
+    const feed = (pairs, options = app) => {
+      let flow = newFlow();
+      return pairs.map(([text, meta]) => {
+        const result = decide(text, flow, options, meta);
+        flow = result.flow;
+        return result;
+      });
+    };
+
+    it("@mentions the app when ChatGPT asks for tools", () => {
+      const [result] = feed([[reply("STATUS: 🟣 TOOLS - read the venue files"), { path: "R", tools: 0 }]]);
+      expect(result).toMatchObject({ action: "send", kind: "mention", mention: true, prompt: PROMPTS.mention + SUFFIX });
+      expect(result.flow.mentions).toBe(1);
+    });
+
+    it("tries the free way first when tools worked on the turn that asked for them", () => {
+      const ask = (x) => reply(`STATUS: 🟣 TOOLS - ${x}`);
+      const results = feed([
+        [ask("read the scrapers"), { path: "R", tools: 3 }],
+        [ask("read the tests"), { path: "R", tools: 1 }],
+        [ask("read the utilities in one batch"), NR],
+      ]);
+      expect(results.map((r) => r.kind)).toEqual(["tooluse", "tooluse", "mention"]);
+    });
+
+    it("nudges once after a no-reasoning reply, then @mentions", () => {
+      const step = (x) => reply(`STATUS: 🔵 NEXT - ${x}`);
+      const results = feed([[step("shortlist venues"), NR], [step("price the catering"), NR], [step("book transport"), { path: "R", tools: 3 }]]);
+      expect(results.map((r) => r.kind)).toEqual(["tooluse", "mention", "skills"]);
+      expect(results[0].prompt).toBe("Continue. Do the step now: use LocalMCP2 to read or run what it needs, in one batch." + SUFFIX);
+      expect(results[2].flow.nr).toBe(0);
+    });
+
+    it("leaves replies alone when it can't tell how they were made, or they called tools", () => {
+      const step = (x) => reply(`STATUS: 🔵 NEXT - ${x}`);
+      const metas = [null, { path: "", tools: 0 }, { path: "NR", tools: 2 }];
+      expect(feed(["shortlist venues", "price the catering", "book transport"].map((x, i) => [step(x), metas[i]])).map((r) => r.kind)).toEqual(
+        ["continue", "continue", "skills"],
+      );
+    });
+
+    it("nudges instead of @mentioning past the limit or with no app", () => {
+      const ask = reply("STATUS: 🟣 TOOLS - read the files");
+      expect(feed([[ask], [ask], [ask]], { ...app, maxMentions: 2 }).map((r) => r.kind)).toEqual(["mention", "mention", "tooluse"]);
+      const [none] = feed([[ask]], {});
+      expect(none.kind).toBe("tooluse");
+      expect(none.prompt).toContain("use your tools");
+      expect(none.reason).toMatch(/no app/);
+    });
+
+    it("still stops before an irreversible step", () => {
+      const [result] = feed([[reply("STATUS: 🟣 TOOLS - send the email to the venue"), NR]]);
+      expect(result.action).toBe("stop");
+    });
+  });
+
   it("does not mutate the flow it is given", () => {
     const flow = newFlow();
     decide(reply("STATUS: 🔵 NEXT - step"), flow);
@@ -176,6 +256,47 @@ describe("model info", () => {
     expect(replyModel(conversation, "r2")).toEqual({ model: "gpt-6-2-instant" });
     expect(replyModel(conversation, "missing")).toBeNull();
     expect(replyModel({}, "r1")).toBeNull();
+  });
+
+  it("tells the reasoning path from the no-reasoning path, and counts tool calls", () => {
+    const turn = (prefix, metadata, tools = 0) => {
+      const mapping = { [`${prefix}u`]: node(`${prefix}u`, null, { author: { role: "user" } }) };
+      let parent = `${prefix}u`;
+      for (let i = 0; i < tools; i++) {
+        mapping[`${prefix}t${i}`] = node(`${prefix}t${i}`, parent, { author: { role: "assistant" }, recipient: "api_tool.call_tool" });
+        parent = `${prefix}t${i}`;
+      }
+      mapping[`${prefix}r`] = node(`${prefix}r`, parent, { author: { role: "assistant" }, recipient: "all", metadata });
+      return mapping;
+    };
+    const conv = { mapping: { ...turn("a", { model_dil_v2: {} }), ...turn("b", { model_dil_v2: {}, reasoning_status: "done" }, 2), ...turn("c", {}) } };
+    expect(replyPath(conv, "ar")).toEqual({ path: "NR", tools: 0 });
+    expect(replyPath(conv, "br")).toEqual({ path: "R", tools: 2 });
+    expect(replyPath(conv, "cr")).toEqual({ path: "", tools: 0 });
+    expect(replyPath(conv, "missing")).toBeNull();
+  });
+
+  it("finds the app I last @mentioned", () => {
+    const user = (id, time, text) => node(id, null, { author: { role: "user" }, create_time: time, content: { parts: [text] } });
+    expect(
+      mentionedApp({
+        mapping: {
+          a: user("a", 1, "[$oldapp](app://asdk_app_1) plan it"),
+          b: user("b", 2, "[$localmcp2](app://asdk_app_2) do it"),
+          c: user("c", 3, "Continue."),
+        },
+      }),
+    ).toBe("localmcp2");
+    expect(mentionedApp({ mapping: { c: user("c", 3, "Continue.") } })).toBe("");
+    // With no @mention, the app ChatGPT last called a tool on
+    const call = node("t", null, {
+      author: { role: "assistant" },
+      recipient: "api_tool.call_tool",
+      create_time: 4,
+      content: { content_type: "code", text: '{"path":"/LocalMCP2/link_6b23/read_file","args":{"path":"~/a.md"}}' },
+    });
+    expect(mentionedApp({ mapping: { c: user("c", 3, "Continue."), t: call } })).toBe("LocalMCP2");
+    expect(mentionedApp(null)).toBe("");
   });
 
   it("describes the model for the panel", () => {
@@ -414,6 +535,51 @@ describe("ChatGPT Auto-continue bookmarklet", () => {
     await sleep(150);
     expect(sent).toEqual([]);
     expect(clicks).not.toHaveBeenCalled();
+  });
+
+  it("@mentions the app on TOOLS, then nudges after a no-reasoning reply", { timeout: 10_000 }, async () => {
+    const t = await setup("Plan ready.\nSTATUS: 🟣 TOOLS - read the venue files");
+    const { window, document, box, sent, finish, panel } = t;
+    cleanup = () => window.stopChatGPTAutoContinue?.();
+    // The editor appends typed text; "@local…" opens the suggestion list, and picking an entry swaps the text for a pill.
+    const realExec = document.execCommand;
+    document.execCommand = vi.fn((command, ui, text) => {
+      box.insertAdjacentText("beforeend", text);
+      if (/@local\w*$/i.test(box.textContent) && !document.getElementById("menu"))
+        document.body.insertAdjacentHTML(
+          "beforeend",
+          '<div id="menu"><div role="option"><span>Old LocalMCP2</span></div><div role="option" id="pick"><span>LocalMCP2</span></div></div>',
+        );
+      return realExec(command, ui, box.textContent);
+    });
+    document.body.addEventListener("click", (event) => {
+      if (!event.target.closest?.("#pick")) return;
+      box.innerHTML = `${box.textContent.replace(/@localmcp2$/i, "")}<span class="pill">LocalMCP2</span>`;
+      document.getElementById("menu").remove();
+    });
+    // r1 took the reasoning path; r2 took the no-reasoning path. My first message @mentioned the app.
+    window.fetch = vi.fn(async (url) => {
+      const meta = { r1: { reasoning_status: "done" }, r2: { model_dil_v2: {} } };
+      const mapping = {};
+      for (let n = 1; n < 5; n++) {
+        const text = n === 1 ? "[$localmcp2](app://asdk_app_x) Plan the offsite step by step." : "Continue.";
+        mapping[`u${n}`] = { parent: n > 1 ? `r${n - 1}` : null, message: { id: `u${n}`, author: { role: "user" }, create_time: n, content: { parts: [text] } } };
+        mapping[`r${n}`] = { parent: `u${n}`, message: { id: `r${n}`, author: { role: "assistant" }, recipient: "all", metadata: { model_slug: "gpt-6-2", ...meta[`r${n}`] } } };
+      }
+      return { ok: true, json: async () => (String(url).includes("/api/auth/session") ? { accessToken: "token" } : { mapping }) };
+    });
+    await t.start();
+    await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 4000 });
+    expect(sent[0]).toBe(`LocalMCP2 ${PROMPTS.mention.replace("{@} ", "")}${SUFFIX}`);
+    await vi.waitFor(() => expect(panel().textContent).toContain("ChatGPT is writing"), { timeout: 2000 });
+
+    finish("Read them.\nSTATUS: 🔵 NEXT - compare the venues");
+    await vi.waitFor(() => expect(sent).toHaveLength(2), { timeout: 4000 });
+    expect(sent[1]).toBe(`Continue. Do the step now: use localmcp2 to read or run what it needs, in one batch.${SUFFIX}`);
+    const log = JSON.parse(window.sessionStorage.getItem("chatgpt-auto-continue:abc")).log;
+    // The @mention prompt came back with the pill in front, and still counted as ours
+    expect(log.some((e) => e.action === "user")).toBe(false);
+    expect(log.filter((e) => e.status).map((e) => [e.kind, e.path])).toEqual([["mention", "R"], ["tooluse", "NR"]]);
   });
 
   it("stops when I switch to another chat", { timeout: 10_000 }, async () => {

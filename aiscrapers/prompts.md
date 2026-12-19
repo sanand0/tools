@@ -1,5 +1,34 @@
 # Prompts
 
+## Improve UI for Continue bookmarklet, 18 Dec 2026
+
+<!--
+cd ~/code/tools/
+agy --mode=auto --model gemini-4-carbon --effort medium
+-->
+
+In aiscrapers/, update the ChatGPT auto-continue, dragging the header should move it anywhere on the page.
+
+<!-- agy --conversation=42bf04aa-af6f-4f01-8a06-b63750542820 -->
+
+## Improve continuations, 18 Dec 2026
+
+<!-- https://claude.ai/duet?pane=tasks&task=u60e53ef503534a04a703ff54cc2dae5c -->
+
+I'd like to improve the long-task skill at \~/code/skills/long-task/ - and associated bookmarklet at \~/code/tools/aiscrapers/chatgpt-auto-continue.js. You can see these on Remote Desktop Commander - graphene.
+
+Sometimes, scripts can take time to execute. So rather than saying "Continue" every time, the skill at \~/code/skills/long-task/ could provide a `🔵 WAIT 30s` (or something machine parseable) to indicate that the bookmarklet should wait for 30s before continuing. Feel free to minimally modify the SKILL.md to reflect this.
+
+Also, it feels like individual steps in the plan could be more ambitious. Right now, they run too quickly and it feels like we're not leveraging the thinking potential of an individual step. But I could be wrong. What evidence from recent conversations in \~/Documents/chatgpt/ do we have one way or the other?
+
+- If it's true, should we use signals like previous response's time taken (maybe slow = more thinking? or just tool calls, which is also useful), whether thinking was used, the content of the response, and any other signals to decide whether the next continue should nudge for harder work / thinking next time? Or something else? How?
+- If not, why might I be feeling that way?
+- If we're not sure, what will help decide? Additional instrumentation of some kind? How do we capture this? Something else? What do we need to do?
+
+Next, I can't help but wonder if the planning should be done more carefully, e.g. actually look at the data, environment, etc. a bit, test out the plan, revise, maybe spend two turns on this, etc. What evidence from recent conversations in \~/Documents/chatgpt/ do we have one way or the other? What should we do about this?
+
+I shared my feelings but you needn't be influenced by these. Analyze thoroughly and decide objectively.
+
 ## Continue bookmarklet, 17 Dec 2026
 
 <!--

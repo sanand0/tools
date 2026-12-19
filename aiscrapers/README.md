@@ -23,19 +23,22 @@ Drag a bookmarklet from the landing page to the bookmarks bar, open the matching
 For chats where the model plans, does one step per "Continue", and ends every reply with one line:
 
 ```text
-End every reply with one line: STATUS: 🔵 NEXT - <next step> | STATUS: 🟢 DONE | STATUS: 🟡 NEED - <what you need from me> | STATUS: 🔴 BLOCKED - <what's missing>
+End every reply with one line: STATUS: 🔵 NEXT - <next step> | STATUS: 🔵 WAIT <seconds>s - <what's running> | STATUS: 🟣 TOOLS - <what to read or run next> | STATUS: 🟢 DONE | STATUS: 🟡 NEED - <what you need from me> | STATUS: 🔴 BLOCKED - <what's missing>
 ```
 
 Open the chat, click the bookmarklet, then click **Run** in its panel. It opens paused, so nothing is sent until you do. It waits for each reply to finish, reads the last STATUS line (the word, not the emoji, and only in the last few lines), and acts:
 
 - **NEXT**: sends "Continue." with variations: "using all relevant skills" every 3rd turn, a short re-plan every 5th, verify key claims every 7th or before final drafting, "thoroughly" when replies shrink, "in my writing style" when the next step is a draft. If the same next step repeats 3 times it asks for a different route; a 4th time, it stops.
+- **WAIT 30s**: waits that long (60s if no number; 5s to 600s), then sends "Continue. Check on what you were waiting for." Use it when a script runs in the background, instead of a NEXT that only polls. It stops after 10 WAITs in a row.
+- **TOOLS**: ChatGPT needs to read or run something next. If its tools worked on that turn, it sends "Continue. Do the step now: use <app> to read or run what it needs, in one batch." (free on Instant). If they didn't, it @mentions the app (the one you last @mentioned, or the one ChatGPT last called) with "Continue. Read or run everything this step needs in as few calls as you can, then do the step." An @mention turn runs on a Thinking model and counts against your usage limits, so it does at most 6 per run.
+- **No-reasoning replies**: ChatGPT sometimes answers on a path that never calls tools (the API shows `model_dil_v2` with no reasoning). After one such reply with work left, it sends the free tools prompt; after two in a row, the @mention.
 - **DONE**: sends one audit prompt (check against the original request and corrections, fix gaps, give the complete deliverable). It stops at the second DONE, or at once if the reply reports something sent or submitted.
 - **NEED**: stops. **BLOCKED**: asks once to try another route or skip; stops if blocked again.
 - **No STATUS line**: asks for the format once; stops if it's still missing.
 
 Every prompt it sends ends with "(End with the STATUS line.)". It stops before a next step that would send, post, submit, delete or pay. It never clicks tool approvals or types approvals. It stops after 30 automated turns, and on errors, rate-limit messages, pending approvals, or a switch to another chat.
 
-Stopping means waiting: it alerts you (tab-title prefix, beep, browser notification) and keeps watching. Send a message yourself and it resets its counters, including the turn limit, and resumes on the reply. It waits 3 seconds before sending and never types over text in the message box: it shows what's there, sends once the box is clear, and alerts you if the text sits unchanged for 30 seconds. The floating panel shows the last status, turns used and left, the last action and why, and has a **Pause** / **Run** button, **Export log**, and a × to stop. It opens paused: click **Run** to start. **Run** also works after a pause or a stop: it resets the counters and acts on the latest reply right away. It also shows the model:
+Stopping means waiting: it alerts you (tab-title prefix, beep, browser notification) and keeps watching. Send a message yourself and it resets its counters, including the turn limit, and resumes on the reply. It waits 3 seconds before sending and never types over text in the message box: it shows what's there, sends once the box is clear, and alerts you if the text sits unchanged for 30 seconds. The floating panel shows the last status, turns used and left, the last action and why, and has a **Pause** / **Run** button, **Export log**, and a × to stop. Drag its header to move it anywhere on the page. It opens paused: click **Run** to start. **Run** also works after a pause or a stop: it resets the counters and acts on the latest reply right away. It also shows the model:
 
 - **Using**: what the composer is set to for the next message, e.g. `Instant · effort none` (the model button's label and its reasoning effort).
 - **Last reply**: the model ChatGPT's API reports for the reply, e.g. `gpt-6-2 · Instant · effort none · thought 12s`. The reasoning level is the composer's setting when that message was sent (ChatGPT rarely stores it per reply). Replies sent before the bookmarklet started show only the API's model.

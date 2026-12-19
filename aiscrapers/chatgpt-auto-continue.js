@@ -1,5 +1,7 @@
 // @ts-check
-// ChatGPT auto-continue: when a reply ends with "STATUS: NEXT - <step>", type the next prompt; stop and alert on DONE/NEED/BLOCKED.
+// ChatGPT auto-continue: when a reply ends with "STATUS: NEXT - <step>", type the next prompt; on "STATUS: WAIT 30s", wait,
+// then continue; on "STATUS: TOOLS - <step>", or when a reply took ChatGPT's no-reasoning path (which never calls tools),
+// nudge it to use its tools, then @mention the app (that one turn runs on a paid model); stop and alert on DONE/NEED/BLOCKED.
 // Three layers: pure decision logic (no page access, tested offline), a page adapter (every ChatGPT selector lives
 // there), and a controller that watches the page, sends prompts, and shows the panel.
 (function (root) {
@@ -22,12 +24,20 @@
     sendTimeoutMs: 20000, // stop if a sent prompt hasn't appeared by then
     tickMs: 1500, // backup check when the page is quiet; MutationObserver drives the rest
     draftAlertMs: 30000, // alert if text left in the message box holds up a send this long
+    waitDefaultSec: 60, // "STATUS: WAIT" with no number waits this long
+    waitMinSec: 5,
+    waitMaxSec: 600, // cap, so a typo like "WAIT 3000s" doesn't park the chat for an hour
+    maxWaits: 10, // this many WAITs in a row means the job isn't finishing; stop and tell you
+    mentionApp: "", // app to @mention when a turn needs tools; "" = the last app you @mentioned in this chat
+    maxMentions: 6, // @mention turns per run. Each runs on a model that counts against your usage limits
+    nrMentionAfter: 2, // no-reasoning replies in a row before the @mention. The first gets a free "use your tools" nudge
+    metaTimeoutMs: 4000, // how long to wait for the conversation API before deciding without it
     logLimit: 500,
   };
 
   const SUFFIX = " (End with the STATUS line.)";
   const FORMAT =
-    "End every reply with one line: STATUS: 🔵 NEXT - <next step> | STATUS: 🟢 DONE | STATUS: 🟡 NEED - <what you need from me> | STATUS: 🔴 BLOCKED - <what's missing>";
+    "End every reply with one line: STATUS: 🔵 NEXT - <next step> | STATUS: 🔵 WAIT <seconds>s - <what's running> | STATUS: 🟣 TOOLS - <what to read or run next> | STATUS: 🟢 DONE | STATUS: 🟡 NEED - <what you need from me> | STATUS: 🔴 BLOCKED - <what's missing>";
 
   /** @type {Record<string, string>} */
   const PROMPTS = {
@@ -45,10 +55,14 @@
       "Before we finish: check the work against my original request and every correction I made in this chat. Fix any gaps. Then give the complete final deliverable.",
     retry: "Try another route, or skip this step and note the gap.",
     format: `Continue. ${FORMAT}`,
+    wait: "Continue. Check on what you were waiting for.",
+    tooluse: "Continue. Do the step now: use {app} to read or run what it needs, in one batch.",
+    // {@} becomes the app's @mention pill
+    mention: "{@} Continue. Read or run everything this step needs in as few calls as you can, then do the step.",
   };
 
   // A STATUS line: the word decides, the emoji is decoration. Tolerates "**", backticks, em dashes and colons.
-  const STATUS_RE = /^\W*STATUS\b[^A-Za-z]*\b(NEXT|DONE|NEED|BLOCKED)\b\W*(.*?)[\s*_`]*$/i;
+  const STATUS_RE = /^\W*STATUS\b[^A-Za-z]*\b(NEXT|WAIT|TOOLS|DONE|NEED|BLOCKED)\b\W*(.*?)[\s*_`]*$/i;
   // Steps that reach other people or can't be undone. Stop before them.
   const IRREVERSIBLE_RE =
     /\b(send|sending|sends|submit|submitting|submits|post|posting|posts|publish|publishing|delete|deleting|deletes|pay|paying|purchase|purchasing)\b(?!-)/i;
@@ -69,7 +83,7 @@
    * Last STATUS line in the last few lines of a reply, or null.
    * @param {string} text rendered reply text
    * @param {number} [lines]
-   * @returns {{ status: "NEXT" | "DONE" | "NEED" | "BLOCKED", detail: string } | null}
+   * @returns {{ status: "NEXT" | "WAIT" | "TOOLS" | "DONE" | "NEED" | "BLOCKED", detail: string } | null}
    */
   function parseStatus(text, lines = CONFIG.statusLines) {
     const tail = String(text || "")
@@ -83,11 +97,23 @@
       const match = line.match(STATUS_RE);
       if (match)
         return {
-          status: /** @type {"NEXT" | "DONE" | "NEED" | "BLOCKED"} */ (match[1].toUpperCase()),
+          status: /** @type {"NEXT" | "WAIT" | "TOOLS" | "DONE" | "NEED" | "BLOCKED"} */ (match[1].toUpperCase()),
           detail: match[2].trim(),
         };
     }
     return null;
+  }
+
+  /**
+   * Seconds to wait for "STATUS: WAIT <n>s - ...", clamped to the config bounds. "90", "90s", "2m", "2 min" all work.
+   * @param {string} detail text after WAIT
+   * @param {Partial<typeof CONFIG>} [options]
+   */
+  function waitSeconds(detail, options = {}) {
+    const config = { ...CONFIG, ...options };
+    const match = String(detail || "").match(/^(\d+(?:\.\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?)?\b/i);
+    const sec = match ? Number(match[1]) * (/^m/i.test(match[2] || "") ? 60 : 1) : config.waitDefaultSec;
+    return Math.round(Math.min(config.waitMaxSec, Math.max(config.waitMinSec, sec)));
   }
 
   const STOPWORDS = new Set(
@@ -112,7 +138,10 @@
       since: { skills: 0, checkpoint: 0, verify: 0 },
       done: 0,
       blocked: 0,
+      waits: 0,
       missing: 0,
+      nr: 0, // no-reasoning replies in a row
+      mentions: 0,
       lastKind: "",
       /** @type {{ status: string, detail: string, len: number }[]} */
       history: [],
@@ -124,9 +153,10 @@
    * @param {string} text rendered reply text
    * @param {ReturnType<typeof newFlow>} flow
    * @param {Partial<typeof CONFIG>} [options]
-   * @returns {{ action: "send" | "stop", kind?: string, prompt?: string, status: string, detail: string, reason: string, flow: ReturnType<typeof newFlow> }}
+   * @param {{ path?: string, tools?: number } | null} [meta] how the reply was made (see replyPath); unknown if missing
+   * @returns {{ action: "send" | "stop", kind?: string, prompt?: string, mention?: boolean, waitMs?: number, status: string, detail: string, reason: string, flow: ReturnType<typeof newFlow> }}
    */
-  function decide(text, flow, options = {}) {
+  function decide(text, flow, options = {}, meta = null) {
     const config = { ...CONFIG, ...options };
     const next = /** @type {ReturnType<typeof newFlow>} */ (JSON.parse(JSON.stringify(flow || newFlow())));
     const parsed = parseStatus(text, config.statusLines);
@@ -137,16 +167,27 @@
     next.history = [...next.history, { status, detail, len }].slice(-10);
     if (status !== "DONE") next.done = 0;
     if (status !== "BLOCKED") next.blocked = 0;
+    if (status !== "WAIT") next.waits = 0;
     if (status !== "NONE") next.missing = 0;
+    // The no-reasoning path never calls tools, so a reply that took it and still has work to do likely skipped the work.
+    const skipped = meta?.path === "NR" && !meta.tools && (status === "NEXT" || status === "TOOLS");
+    next.nr = skipped ? (next.nr || 0) + 1 : 0;
 
     const stop = (reason) => ({ action: /** @type {const} */ ("stop"), status, detail, reason, flow: next });
     const send = (kind, reason) => {
       next.turns++;
       for (const key of Object.keys(next.since)) next.since[key] = key === kind ? 0 : next.since[key] + 1;
       next.lastKind = kind;
-      const prompt = PROMPTS[kind] + SUFFIX;
+      if (kind === "mention") next.mentions = (next.mentions || 0) + 1;
+      const prompt = PROMPTS[kind].replace("{app}", config.mentionApp || "your tools") + SUFFIX;
       if (APPROVAL_RE.test(prompt)) return stop(`refused to send an approval-like prompt: ${prompt}`);
-      return { action: /** @type {const} */ ("send"), kind, prompt, status, detail, reason, flow: next };
+      return { action: /** @type {const} */ ("send"), kind, prompt, mention: kind === "mention", status, detail, reason, flow: next };
+    };
+    // @mention the app, unless there's none to mention or the run has used its share of paid turns
+    const useTools = (reason) => {
+      if (!config.mentionApp) return send("tooluse", `${reason}; no app to @mention, so nudging`);
+      if ((next.mentions || 0) >= config.maxMentions) return send("tooluse", `${reason}; @mention limit reached, so nudging`);
+      return send("mention", reason);
     };
     const due = (kind, every) => next.since[kind] >= every - 1;
 
@@ -161,15 +202,27 @@
       if (++next.blocked >= 2) return stop(`blocked again: ${detail || "(no detail)"}`);
       return send("retry", `blocked: ${detail || "(no detail)"}; retrying once`);
     }
+    if (status === "WAIT") {
+      next.waits = (next.waits || 0) + 1; // history keeps only 10 replies, so count WAITs separately
+      if (next.waits > config.maxWaits) return stop(`still waiting after ${config.maxWaits} waits in a row: ${detail}`);
+      const sec = waitSeconds(detail, config);
+      return { ...send("wait", `waiting ${sec}s: ${detail || "(no detail)"}`), waitMs: sec * 1000 };
+    }
     if (status === "DONE") {
       if (reportsSent(`${detail}\n${String(text).slice(-800)}`)) return stop("done, and it reports sending or submitting something");
       if (++next.done >= 2 || flow?.lastKind === "audit") return stop("done after the audit");
       return send("audit", "done; auditing once");
     }
 
-    // NEXT
+    // NEXT or TOOLS
     if (IRREVERSIBLE_RE.test(detail) && !PREPARATORY_RE.test(detail))
       return stop(`next step would send, post, submit, delete or pay: ${detail}`);
+    // Tools worked on this turn, so the next may get them free. Only a reply that couldn't use them gets the @mention
+    if (status === "TOOLS" && meta?.path === "R" && meta.tools)
+      return send("tooluse", "ChatGPT asked for tools, and its tools worked this turn; trying the free way first");
+    if (status === "TOOLS") return useTools("ChatGPT asked for tools");
+    if (next.nr >= config.nrMentionAfter) return useTools(`${next.nr} no-reasoning replies in a row`);
+    if (next.nr) return send("tooluse", "no-reasoning reply, no tool calls");
     const nexts = next.history.filter((h) => h.status === "NEXT").slice(-config.stallRepeats);
     const repeats = next.history.slice(-config.stallRepeats).every((h) => h.status === "NEXT");
     if (
@@ -209,6 +262,49 @@
       .filter((m) => m.content?.content_type === "reasoning_recap")
       .reduce((total, m) => total + (Number(m.metadata?.finished_duration_sec) || 0), 0);
     return { ...(model && { model }), ...(thinkingEffort && { thinkingEffort }), ...(thinkingSeconds && { thinkingSeconds }) };
+  }
+
+  /**
+   * How ChatGPT made one reply: path "R" (its reasoning path, which can call tools), "NR" (the no-reasoning path, which
+   * never does) or "" (can't tell), and how many tool calls the turn made.
+   * @returns {{ path: "R" | "NR" | "", tools: number } | null}
+   */
+  function replyPath(conversation, messageId) {
+    const mapping = conversation?.mapping || {};
+    let node = Object.values(mapping).find((n) => n?.message?.id === messageId);
+    if (!node) return null;
+    let reasoned = false;
+    let plain = false;
+    let tools = 0;
+    for (let first = true; node?.message && (first || node.message.author?.role !== "user"); first = false) {
+      const { metadata = {}, author, recipient } = node.message;
+      if ("dil_v2_reasoning" in metadata || "reasoning_status" in metadata) reasoned = true;
+      if ("model_dil_v2" in metadata) plain = true;
+      if (author?.role === "assistant" && recipient && recipient !== "all") tools++;
+      node = mapping[node.parent];
+    }
+    return { path: reasoned ? "R" : plain ? "NR" : "", tools };
+  }
+
+  /**
+   * The app to @mention: the last one you @mentioned in this chat ("[$localmcp2](app://...)" in your messages), else the
+   * last app ChatGPT called a tool on (a call's path starts "/LocalMCP2/...").
+   */
+  function mentionedApp(conversation) {
+    const messages = Object.values(conversation?.mapping || {})
+      .map((n) => n?.message)
+      .filter(Boolean)
+      .sort((a, b) => (b.create_time || 0) - (a.create_time || 0));
+    const said = (m) => (m.content?.parts || []).filter((part) => typeof part === "string").join(" ");
+    for (const m of messages.filter((m) => m.author?.role === "user")) {
+      const match = said(m).match(/\[\$([^\]]+)\]\(app:\/\//);
+      if (match) return match[1];
+    }
+    for (const m of messages.filter((m) => m.author?.role === "assistant" && m.recipient && m.recipient !== "all")) {
+      const match = String(m.content?.text || "").match(/"path"\s*:\s*"\/([^/"]+)\//);
+      if (match) return match[1];
+    }
+    return "";
   }
 
   const formatSeconds = (seconds) =>
@@ -335,21 +431,74 @@
       return box ? ("value" in box ? String(box.value) : textOf(box)).trim() : "";
     };
 
-    /** Type text into the empty composer, wait for ChatGPT to show its Send button, and click it. Rejects on failure. */
-    async function typeAndSend(text, timeoutMs = 3000) {
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const insert = (text) => {
+      try {
+        return doc.execCommand?.("insertText", false, text) ?? false;
+      } catch {
+        return false;
+      }
+    };
+
+    /** Type "@app" a letter at a time (the editor's suggestion list watches keystrokes), then pick the app's own entry. */
+    async function mention(app, timeoutMs) {
+      for (const ch of `@${app}`) {
+        insert(ch);
+        await pause(40);
+      }
+      // The entry whose whole text is the app's name: not "Old <app>", and not a pill in the conversation or the box
+      const until = Date.now() + timeoutMs;
+      let entry = null;
+      while (!entry && Date.now() < until) {
+        await pause(150);
+        entry = all("body *").find(
+          (el) =>
+            !el.children.length &&
+            textOf(el).toLowerCase() === app.toLowerCase() &&
+            !el.closest(`${SELECTORS.transcript}, ${SELECTORS.editable}, a`) &&
+            !el.closest("[hidden], [aria-hidden='true']") &&
+            (typeof el.checkVisibility !== "function" || el.checkVisibility()),
+        );
+      }
+      if (!entry) throw new Error(`no "${app}" entry in the @ list`);
+      const target = entry.closest('[role="option"], [role="menuitem"], button, li') || entry;
+      const View = doc.defaultView;
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"])
+        target.dispatchEvent(new (View?.MouseEvent ?? Event)(type, { bubbles: true, cancelable: true }));
+      await pause(300);
+      if (composerText().toLowerCase().includes(`@${app.toLowerCase()}`)) throw new Error(`"${app}" didn't become a mention`);
+    }
+
+    /**
+     * Type text into the empty composer, wait for ChatGPT to show its Send button, and click it. Rejects on failure.
+     * "{@}" in the text becomes an @mention of `app`.
+     */
+    async function typeAndSend(text, timeoutMs = 3000, app = "") {
       const box = composer();
       if (!box) throw new Error("message box not found");
       box.focus();
-      let typed = false;
-      try {
-        typed = doc.execCommand?.("insertText", false, text) ?? false;
-      } catch {}
+      let afterMention = 0;
+      if (text.includes("{@}")) {
+        if (!app) throw new Error("no app to @mention");
+        afterMention = 600; // after a mention the Send button is already showing; give the editor time to take the text
+        const [before, after] = text.split("{@}");
+        if (before.trim()) insert(before);
+        await mention(app, timeoutMs);
+        text = after.trimStart() ? ` ${after.trimStart()}` : "";
+        if (!text) return clickSend(timeoutMs);
+      }
+      const typed = insert(text);
       if (!typed || !composerText()) {
         if ("value" in box) box.value = text;
         else box.textContent = text;
         box.dispatchEvent(new (doc.defaultView?.InputEvent ?? Event)("input", { bubbles: true }));
       }
       if (!composerText()) throw new Error("could not type into the message box");
+      if (afterMention) await pause(afterMention);
+      return clickSend(timeoutMs);
+    }
+
+    async function clickSend(timeoutMs) {
       // The Send button renders a moment after typing. (A synthetic Enter key is ignored by the editor.)
       const until = Date.now() + timeoutMs;
       for (;;) {
@@ -359,7 +508,7 @@
           return "button";
         }
         if (Date.now() > until) throw new Error("Send button not found");
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await pause(100);
       }
     }
 
@@ -400,14 +549,14 @@
   // ---------------------------------------------------------------------------------------------------------------
 
   const STORE = "chatgpt-auto-continue:";
-  const COLORS = { NEXT: "#0d6efd", DONE: "#198754", NEED: "#ffc107", BLOCKED: "#dc3545", NONE: "#6c757d" };
+  const COLORS = { NEXT: "#0d6efd", WAIT: "#0dcaf0", TOOLS: "#6f42c1", DONE: "#198754", NEED: "#ffc107", BLOCKED: "#dc3545", NONE: "#6c757d" };
   const TITLE_PREFIX = "⏸ Auto-continue stopped · ";
 
   const sameText = (a, b) => {
     const clean = (s) => String(s).replace(/\s+/g, " ").trim();
     const x = clean(a);
     const y = clean(b);
-    return Boolean(x && y) && (x === y || x.startsWith(y.slice(0, 60)) || y.startsWith(x.slice(0, 60)));
+    return Boolean(x && y) && (x === y || x.includes(y.slice(0, 60)) || y.includes(x.slice(0, 60)));
   };
 
   function start(options = {}) {
@@ -434,7 +583,8 @@
       lastSent: "",
       /** @type {string[]} */ sentIds: [],
       /** @type {{ prompt: string, at: number } | null} */ pending: null,
-      /** @type {{ prompt: string, kind: string, replyId: string, at: number } | null} */ queued: null,
+      /** @type {{ prompt: string, kind: string, replyId: string, at: number, app?: string } | null} */ queued: null,
+      app: "", // the app to @mention when a turn needs tools
       /** @type {object[]} */ log: [],
       status: "NONE",
       /** @type {{ label?: string, effort?: string } | null} */ sentWith: null, // composer setting when the latest message went out
@@ -452,6 +602,7 @@
     let timer = 0;
     let timerAt = 0;
     let sending = false;
+    let deciding = false; // reading the conversation API before deciding
     let notified = false;
     /** Text in the message box that's holding up a send: { text, since, alerted } */
     let draft = null;
@@ -609,7 +760,7 @@
         return render();
       }
 
-      if (sending) return;
+      if (sending || deciding) return;
       if (run.queued) return trySend();
 
       const reply = page.lastReply();
@@ -620,11 +771,27 @@
       }
       if (Date.now() - settle.at < config.settleMs) return schedule(config.settleMs - (Date.now() - settle.at));
 
-      const result = decide(reply.text, run.flow, config);
+      // How the reply was made (reasoning path, tool calls) and which app to @mention come from the conversation API
+      deciding = true;
+      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), config.metaTimeoutMs));
+      Promise.race([page.fetchConversation(key).catch(() => null), timeout])
+        .then((conversation) => act(reply, conversation))
+        .finally(() => {
+          deciding = false;
+          schedule();
+        });
+    }
+
+    /** Decide on a finished reply and queue the next prompt. */
+    function act(reply, conversation) {
+      if (run.mode !== "running" || page.lastReply()?.id !== reply.id || run.lastReplyId === reply.id) return;
+      run.app = config.mentionApp || mentionedApp(conversation) || run.app || "";
+      const meta = replyPath(conversation, reply.id);
+      const result = decide(reply.text, run.flow, { ...config, mentionApp: run.app }, meta);
       run.flow = result.flow;
       run.lastReplyId = reply.id;
       run.status = result.status;
-      lookUpModel(reply.id);
+      lookUpModel(reply.id, conversation);
       record({
         replyId: reply.id,
         status: result.status,
@@ -633,22 +800,31 @@
         kind: result.kind,
         reason: result.reason,
         turns: run.flow.turns,
+        ...(meta && { path: meta.path, tools: meta.tools }),
       });
       if (result.action === "stop") return halt(result.reason, true); // the decision above is the log entry
-      run.queued = { prompt: /** @type {string} */ (result.prompt), kind: /** @type {string} */ (result.kind), replyId: reply.id, at: Date.now() + (actNow ? 0 : config.sendDelayMs) };
+      const delay = actNow ? 0 : (result.waitMs ?? config.sendDelayMs);
+      run.queued = {
+        prompt: /** @type {string} */ (result.prompt),
+        kind: /** @type {string} */ (result.kind),
+        replyId: reply.id,
+        at: Date.now() + delay,
+        ...(result.mention && { app: run.app }),
+      };
       actNow = false;
-      run.note = `Sending "${PROMPTS[result.kind ?? ""]?.slice(0, 40)}…" (${result.reason})`;
+      run.note = result.waitMs
+        ? `Waiting until ${new Date(Date.now() + delay).toLocaleTimeString()}, then "${PROMPTS.wait}" (${result.reason})`
+        : `Sending "${PROMPTS[result.kind ?? ""]?.slice(0, 40)}…" (${result.reason})`;
       save();
       render();
-      schedule(config.sendDelayMs);
+      schedule(delay);
     }
 
     /** Fill "Last reply" from the conversation API; the reasoning level comes from the composer when it was sent. */
-    function lookUpModel(replyId) {
+    function lookUpModel(replyId, fetched = null) {
       const used = { ...(run.sentWith?.label && { label: run.sentWith.label }), ...(run.sentWith?.effort && { effort: run.sentWith.effort }) };
       run.lastModel = Object.keys(used).length ? used : null;
-      page
-        .fetchConversation(key)
+      (fetched ? Promise.resolve(fetched) : page.fetchConversation(key))
         .then((conversation) => {
           if (run.lastReplyId !== replyId) return;
           const info = replyModel(conversation, replyId);
@@ -698,11 +874,12 @@
       sending = true;
       run.sentWith = page.composerModel();
       // Record the attempt first: if the click lands but the page changes, the prompt must still count as ours.
-      run.pending = { prompt: queued.prompt, at: Date.now() };
-      run.lastSent = queued.prompt;
+      const shown = queued.prompt.replace("{@}", "").trim(); // the pill's text shows up in front of it
+      run.pending = { prompt: shown, at: Date.now() };
+      run.lastSent = shown;
       run.queued = null;
       page
-        .typeAndSend(queued.prompt)
+        .typeAndSend(queued.prompt, 3000, queued.app)
         .then((via) => {
           run.note = `Sent ${queued.kind}: ${run.log.at(-1)?.reason ?? ""}`;
           record({ action: "sent", kind: queued.kind, via, ...(run.sentWith && { with: run.sentWith }) });
@@ -824,10 +1001,13 @@
     FORMAT,
     SELECTORS,
     parseStatus,
+    waitSeconds,
     similarity,
     newFlow,
     decide,
     replyModel,
+    replyPath,
+    mentionedApp,
     describeModel,
     pageAdapter,
     toggle,
