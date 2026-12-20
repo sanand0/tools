@@ -1,5 +1,40 @@
 # Prompts
 
+## Teams bookmarket, 20 Dec 2026
+
+<!--
+cd ~/code/tools
+agy --model gemini-4-neon --effort medium
+-->
+
+Update the Teams captions bookmarklet under meetcaptions/ to be on par with the features in the Google Meet captions bookmarklet.
+At the very least, I need:
+
+- Automatically start captions when the meeting starts
+- Same filename convention and save location
+- Ability to move the dialog around
+- Crash recovery, saving even if I close Teams without stopping the recording, etc.
+
+See meetcaptions/prompts.md for the features I've specified before.
+Feel free to investigate how the earlier Claude / Codex sessions implemented these via their session logs.
+
+I have https://teams.cloud.microsoft/ open on my Edge browser on CDP localhost:9222 - use devtools skill - feel free to use that to test.
+
+--- <!-- steering -->
+
+I may not be around to speak things, so you can simulate speech and play on to Teams if you need to test.
+
+---
+
+Minor edits: In both the GMeet and Teams buttons, rename:
+
+Start Recording -> Record.
+Stop Recording -> Stop.
+
+Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
+
+<!-- agy --conversation=b58b0dde-8f3f-4a37-b0eb-11ef409ce782 -->
+
 ## Record bookmarklet, 04 Dec 2026
 
 <!--

@@ -1,6 +1,7 @@
 // @ts-check
 (function (root) {
   const STABILITY_POLLS = 4; // finalize after this many 1s polls with unchanged text
+  const FLUSH_INTERVAL_MS = 10_000; // also commit in-progress turns at least this often
   const AVATAR_SEL = 'img[data-iml], img[src*="googleusercontent.com"]';
 
   const normalize = (text = "") => String(text).replace(/\s+/g, " ").trim();
@@ -9,13 +10,97 @@
       .replace(/\\/g, "\\\\")
       .replace(/([`*_[\]])/g, "\\$1");
   const formatDuration = (ms) => {
-    const s = Math.floor(ms / 1000);
+    const s = Math.max(0, Math.floor(ms / 1000));
     const m = Math.floor(s / 60);
     return `${m}:${String(s % 60).padStart(2, "0")}`;
   };
   const findLast = (arr, pred) => {
     for (let i = arr.length - 1; i >= 0; i--) if (pred(arr[i])) return arr[i];
   };
+
+  // ---------- Folder persistence (IndexedDB) & recovery (localStorage) ----------
+
+  const idb = (win, dbName, mode, fn) =>
+    new Promise((resolve, reject) => {
+      if (!win?.indexedDB) return resolve(null);
+      const open = win.indexedDB.open(dbName, 1);
+      open.onupgradeneeded = () => {
+        if (!open.result.objectStoreNames.contains("kv")) open.result.createObjectStore("kv");
+      };
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        if (!open.result.objectStoreNames.contains("kv")) {
+          open.result.close();
+          return resolve(null);
+        }
+        const tx = open.result.transaction("kv", mode);
+        tx.oncomplete = tx.onabort = () => open.result.close();
+        const req = fn(tx.objectStore("kv"));
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      };
+    });
+
+  async function loadSavedDir(win) {
+    const own = await idb(win, "meetcaptions", "readonly", (s) => s.get("dir")).catch(() => null);
+    if (own) return own;
+    // Reuse the folder already chosen in Record Meeting on this origin if available.
+    try {
+      const dbs = await win?.indexedDB?.databases?.();
+      if (dbs?.some((d) => d.name === "meetrecord")) {
+        return await idb(win, "meetrecord", "readonly", (s) => s.get("dir")).catch(() => null);
+      }
+    } catch {}
+    return null;
+  }
+
+  const saveDir = (win, handle) =>
+    idb(win, "meetcaptions", "readwrite", (s) => s.put(handle, "dir")).catch(() => null);
+
+  async function ensureDirPermission(handle) {
+    if (!handle) return false;
+    if (typeof handle.queryPermission !== "function") return true;
+    try {
+      if ((await handle.queryPermission({ mode: "readwrite" })) === "granted") return true;
+      if (typeof handle.requestPermission === "function")
+        return (await handle.requestPermission({ mode: "readwrite" })) === "granted";
+    } catch {}
+    return false;
+  }
+
+  const recoveryKey = (provider) => `meetcaptions-recovery-${provider.id}`;
+  const posKey = (provider) => `meetcaptions-pos-${provider.id}`;
+
+  function saveRecovery(win, state) {
+    try {
+      win?.localStorage?.setItem(
+        recoveryKey(state.provider),
+        JSON.stringify({
+          filename: state.filename,
+          markdown: renderTranscript(state),
+          turns: state.turns.length,
+          updatedAt: Date.now(),
+        }),
+      );
+    } catch {}
+  }
+
+  function loadRecovery(win, provider) {
+    try {
+      const raw = win?.localStorage?.getItem(recoveryKey(provider));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearRecovery(win, provider) {
+    try {
+      win?.localStorage?.removeItem(recoveryKey(provider));
+    } catch {}
+  }
+
+  // ---------- Provider DOM selectors ----------
 
   const meetSelectors = {
     region: '[role="region"][aria-label="Captions"]',
@@ -82,6 +167,14 @@
   }
 
   function getTeamsItems(doc = root.document) {
+    const items = new Set();
+    for (const textEl of doc.querySelectorAll('[data-tid="closed-caption-text"]')) {
+      if (!normalize(textEl.textContent)) continue;
+      let el = textEl.parentElement;
+      while (el && el !== doc.body && !el.querySelector('[data-tid="author"]')) el = el.parentElement;
+      if (el && el !== doc.body) items.add(el);
+    }
+    if (items.size) return [...items];
     return [...doc.querySelectorAll('[role="log"]')].filter(
       (el) => normalize(el.querySelector('[data-tid="closed-caption-text"]')?.textContent || el.textContent).length > 0,
     );
@@ -127,7 +220,6 @@
   const providers = {
     googleMeet: {
       id: "google-meet",
-      globalName: "gmeetcaptions",
       stateKey: "__meetcaptionsGoogleMeetState",
       title: "Google Meet Captions",
       filePrefix: "gmeet",
@@ -150,18 +242,36 @@
     },
   };
 
+  function suggestedFilename(provider, meta, now = new Date()) {
+    const stamp = now.toISOString().slice(0, 19).replace("T", "-").replace(/:/g, "-");
+    return `${provider.filePrefix}-${meta.code || "captions"}-${stamp}.md`;
+  }
+
   // Re-read controls on every attempt: meeting apps replace menus and caption panels.
   function maintainCaptions(doc, win, provider) {
     const key = `${provider.stateKey}Controls`;
     const enabledKey = `${provider.stateKey}CaptionsSeen`;
     if (root[key]) return;
-    const control = { timer: null, lastClick: -Infinity };
+    const control = { timer: null, lastClick: -Infinity, lastAction: null, inCallSeen: false };
     root[key] = control;
     const tick = () => {
       if (!doc.getElementById(ids(provider).panel) && !getStreamState(provider)?.running) {
         win.clearInterval(control.timer);
         root[key] = null;
         return;
+      }
+      if (provider.id === "teams") {
+        const inCall = Boolean(
+          doc.querySelector(
+            '#hangup-button, [data-tid="hangup-main-btn"], #callingButtons-showMoreBtn, [data-tid="callingButtons-showMoreBtn"]',
+          ),
+        );
+        if (inCall) control.inCallSeen = true;
+        else if (control.inCallSeen) {
+          // Meeting ended in Teams SPA; reset so the next meeting auto-enables captions.
+          control.inCallSeen = false;
+          root[enabledKey] = false;
+        }
       }
       const elements = [...doc.querySelectorAll('button, [role="button"], [role^="menuitem"], [role="switch"]')].filter(
         (el) =>
@@ -179,15 +289,19 @@
           ? find(/^(turn off|disable|hide) (live )?captions/i) ||
             elements.find((el) => /captions/i.test(label(el)) && el.getAttribute("aria-pressed") === "true") ||
             getMeetRegion(doc)
-          : doc.querySelector('[data-tid="closed-caption-renderer-wrapper"], [aria-label="Live Captions"]') ||
+          : doc.querySelector(
+              '[data-tid="closed-caption-renderer-wrapper"], [aria-label="Live Captions"], [data-tid="closed-captions-button-on"]',
+            ) ||
             find(/^(hide|turn off|disable) (live )?captions/i) ||
             getTeamsItems(doc).some((el) => readTeamsTurn(el));
       const status = doc.getElementById(`${ids(provider).panel}-captions`);
       if (on) root[enabledKey] = true;
       const disabled = !on && root[enabledKey];
-      const message = on ? "Captions enabled" : disabled
-        ? "Captions disabled — not capturing speech. Re-enable captions to resume."
-        : "Waiting for captions — retrying. You can also enable them manually.";
+      const message = on
+        ? "Captions enabled"
+        : disabled
+          ? "Captions disabled — not capturing speech. Re-enable captions to resume."
+          : "Waiting for captions — retrying. You can also enable them manually.";
       if (status && status.textContent !== message) status.textContent = message;
       const panel = doc.getElementById(ids(provider).panel);
       if (panel) {
@@ -195,11 +309,14 @@
         panel.style.borderColor = disabled ? "#d9a441" : "#313244";
         panel.style.color = disabled ? "#fff4dc" : "#cdd6f4";
         panel.dataset.captionsDisabled = String(Boolean(disabled));
-        updatePanel(doc, provider);
+        updatePanel(doc, win, provider);
       }
       // Once captions have been enabled, respect intentional off-the-record pauses.
-      if (on || root[enabledKey] || Date.now() - control.lastClick < 3000) return;
-      let action = find(/^(turn on|enable|show) (live )?(closed )?captions/i);
+      if (on || root[enabledKey]) return;
+      let action =
+        (provider.id === "teams" &&
+          elements.find((el) => el.getAttribute("data-tid") === "closed-captions-button-off")) ||
+        find(/^(turn on|enable|show) (live )?(closed )?captions/i);
       if (!action && provider.id === "google-meet") {
         action = find(/^captions( and translation)?$/i);
       } else if (!action && provider.id === "teams") {
@@ -212,14 +329,18 @@
           ) ||
           find(/^more( actions)?$/i);
       }
-      // Never toggle an already expanded menu shut while waiting for its contents.
+      // Advance quickly across distinct menu levels, but wait 3s before retrying the same control.
+      const now = Date.now();
+      const cooldown = action === control.lastAction ? 3000 : 600;
       if (
         action &&
+        now - control.lastClick >= cooldown &&
         action.getAttribute("aria-expanded") !== "true" &&
         action.getAttribute("aria-checked") !== "true" &&
         action.getAttribute("aria-pressed") !== "true"
       ) {
-        control.lastClick = Date.now();
+        control.lastClick = now;
+        control.lastAction = action;
         action.click();
       }
     };
@@ -286,94 +407,140 @@
     return markdown;
   }
 
+  // ---------- Crash-safe streaming ----------
+
   function getStreamState(provider) {
     return root[provider.stateKey] || null;
   }
 
+  function dirStateKey(provider) {
+    return `${provider.stateKey}Dir`;
+  }
+
+  async function pickFolder(doc, win, provider) {
+    const handle = await win.showDirectoryPicker({ mode: "readwrite" });
+    root[dirStateKey(provider)] = handle;
+    await saveDir(win, handle);
+    updatePanel(doc, win, provider);
+    return handle;
+  }
+
+  async function resolveWritableDir(doc, win, provider) {
+    let dir = root[dirStateKey(provider)] || (await loadSavedDir(win));
+    if (dir && (await ensureDirPermission(dir))) {
+      root[dirStateKey(provider)] = dir;
+      updatePanel(doc, win, provider);
+      return dir;
+    }
+    return pickFolder(doc, win, provider);
+  }
+
+  async function acquireFileHandle(doc, win, provider, filename) {
+    if (typeof win.showDirectoryPicker === "function") {
+      const dir = await resolveWritableDir(doc, win, provider);
+      const fileHandle = await dir.getFileHandle(filename, { create: true });
+      return { fileHandle, dirName: dir.name || "" };
+    }
+    if (typeof win.showSaveFilePicker === "function") {
+      const fileHandle = await win.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: "Markdown", accept: { "text/markdown": [".md"] } }],
+      });
+      return { fileHandle, dirName: "" };
+    }
+    (win.alert ?? console.warn)("File saving is not supported in this browser.");
+    return null;
+  }
+
+  function renderTranscript(state, footer = "") {
+    const body = state.turns
+      .map((t) => `\n## ${t.speaker} [${formatDuration(t.firstSeenAt - state.startedAt)}]\n\n${t.text}\n`)
+      .join("");
+    return `${state.header}${body}${footer}`;
+  }
+
+  async function commitFile(fileHandle, content) {
+    const writable = await fileHandle.createWritable();
+    if (typeof writable.seek === "function") await writable.seek(0);
+    await writable.write(content);
+    if (typeof writable.truncate === "function") await writable.truncate(new TextEncoder().encode(content).length);
+    await writable.close();
+  }
+
+  function queueFlush(state, footer = "") {
+    state.writeQueue = state.writeQueue.then(async () => {
+      if (!state.dirty && !footer) return true;
+      const content = renderTranscript(state, footer);
+      try {
+        await commitFile(state.fileHandle, content);
+        state.dirty = false;
+        state.lastFlushAt = Date.now();
+        state.savedCount = state.turns.length;
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    return state.writeQueue;
+  }
+
   function trackItem(el, state) {
-    if (state.seenItems.has(el)) return;
+    if (state.seenItems.has(el)) return false;
     const turn = state.provider.readTurn(el);
-    if (!turn) return;
-    state.seenItems.set(el, {
+    if (!turn) return false;
+    const entry = {
       ...turn,
       firstSeenAt: Date.now(),
       stalePollCount: 0,
       finalized: false,
-    });
+    };
+    state.seenItems.set(el, entry);
+    state.turns.push(entry);
+    state.dirty = true;
+    return true;
   }
 
   function refreshItem(el, state) {
     const entry = state.seenItems.get(el);
-    if (!entry) return;
+    if (!entry) return false;
     const turn = state.provider.readTurn(el);
-    if (!turn) return;
-    if (entry.text !== turn.text) {
-      if (entry.finalized) entry.finalized = false;
+    if (!turn) return false;
+    if (entry.text !== turn.text || entry.speaker !== turn.speaker) {
+      entry.speaker = turn.speaker;
       entry.text = turn.text;
       entry.stalePollCount = 0;
-    } else if (!entry.finalized) {
-      entry.stalePollCount++;
+      entry.finalized = false;
+      state.dirty = true;
+      return true;
     }
-  }
-
-  function writeItem(entry, state) {
-    // Mutation callbacks, polls and Stop share one stream; seek/write/truncate must stay atomic.
-    state.writeQueue = state.writeQueue.then(() => persistItem(entry, state));
-    return state.writeQueue;
-  }
-
-  async function persistItem(entry, state) {
-    if (entry.finalized) return;
-    const elapsed = formatDuration(entry.firstSeenAt - state.startedAt);
-    const content = `\n## ${entry.speaker} [${elapsed}]\n\n${entry.text}\n`;
-    const bytes = new TextEncoder().encode(content).length;
-    try {
-      if (entry.filePosition !== undefined && entry.filePosition + entry.fileLength === state.filePosition) {
-        await state.writable.seek(entry.filePosition);
-        await state.writable.write(content);
-        await state.writable.truncate(entry.filePosition + bytes);
-        state.filePosition = entry.filePosition + bytes;
-      } else {
-        entry.filePosition = state.filePosition;
-        await state.writable.write(content);
-        state.filePosition += bytes;
-        state.savedCount++;
-      }
-      entry.fileLength = bytes;
-    } catch {}
-    entry.finalized = true;
+    if (!entry.finalized) entry.stalePollCount++;
+    return false;
   }
 
   async function startStreaming(doc = root.document, win = root, provider = providers.googleMeet) {
     if (getStreamState(provider)?.running) return;
-    if (typeof win.showSaveFilePicker !== "function") {
+    if (typeof win.showDirectoryPicker !== "function" && typeof win.showSaveFilePicker !== "function") {
       (win.alert ?? console.warn)("File saving is not supported in this browser.");
       return;
     }
 
     const meta = provider.getMeta(doc, win);
-    let writable;
+    const filename = suggestedFilename(provider, meta, new win.Date());
+    let picked;
     try {
-      const fileHandle = await win.showSaveFilePicker({
-        suggestedName: `${provider.filePrefix}-${meta.code || "captions"}-${new Date()
-          .toISOString()
-          .slice(0, 19)
-          .replace("T", "-")
-          .replace(/:/g, "-")}.md`,
-        types: [{ description: "Markdown", accept: { "text/markdown": [".md"] } }],
-      });
-      writable = await fileHandle.createWritable();
+      picked = await acquireFileHandle(doc, win, provider, filename);
     } catch (e) {
       if (e?.name !== "AbortError") console.error("meetcaptions:", e);
       return;
     }
+    if (!picked) return;
 
     const startedAt = Date.now();
     const header = [
       `# ${escapeMarkdown(meta.title || provider.title)}`,
       "",
       meta.code ? `- **Meeting code**: ${meta.code}` : "",
-      `- **Started**: ${new Date(startedAt).toLocaleString()}`,
+      `- **Started**: ${new win.Date(startedAt).toLocaleString()}`,
       meta.participants.length ? `- **Participants**: ${meta.participants.map(escapeMarkdown).join(", ")}` : "",
       "",
       "---",
@@ -381,37 +548,58 @@
     ]
       .filter(Boolean)
       .join("\n");
-    await writable.write(header);
 
     const state = {
       running: true,
       provider,
-      writable,
+      fileHandle: picked.fileHandle,
+      filename,
+      dirName: picked.dirName,
+      header,
       startedAt,
-      filePosition: new TextEncoder().encode(header).length,
+      turns: [],
       seenItems: new Map(),
       observer: null,
       stabilityTimer: null,
       savedCount: 0,
+      dirty: true,
+      lastFlushAt: startedAt,
       writeQueue: Promise.resolve(),
+      cleanupListeners: () => {},
     };
     root[provider.stateKey] = state;
 
-    const scan = (poll = false) => {
-      provider.getItems(doc).forEach((el) => trackItem(el, state));
+    await queueFlush(state);
+    saveRecovery(win, state);
+
+    const scan = (poll = false, forceSnapshot = false) => {
+      let changed = false;
+      let shouldFlush = false;
+      provider.getItems(doc).forEach((el) => {
+        if (trackItem(el, state)) changed = true;
+      });
       for (const [el, entry] of state.seenItems) {
         if (!el.isConnected) {
-          // Preserve the final text even when the whole captions region disappears.
-          refreshItem(el, state);
-          writeItem(entry, state).then(() => {
-            if (!el.isConnected) state.seenItems.delete(el);
-          });
+          // Preserve final text even when Teams virtualizes or removes the captions region.
+          if (refreshItem(el, state)) changed = true;
+          entry.finalized = true;
+          state.dirty = true;
+          shouldFlush = true;
+          state.seenItems.delete(el);
         } else if (poll || entry.text !== provider.readTurn(el)?.text) {
-          refreshItem(el, state);
-          if (entry.stalePollCount >= STABILITY_POLLS) writeItem(entry, state);
+          if (refreshItem(el, state)) changed = true;
+          if (!entry.finalized && entry.stalePollCount >= STABILITY_POLLS) {
+            entry.finalized = true;
+            shouldFlush = true;
+          }
         }
       }
+      if (changed || forceSnapshot) saveRecovery(win, state);
+      if (shouldFlush || (state.dirty && Date.now() - state.lastFlushAt >= FLUSH_INTERVAL_MS)) {
+        queueFlush(state).then(() => updatePanel(doc, win, provider));
+      }
     };
+
     scan();
     state.observer = new win.MutationObserver(() => scan());
     state.observer.observe(doc.body, {
@@ -421,14 +609,36 @@
     });
     state.stabilityTimer = win.setInterval(() => {
       scan(true);
-      updatePanel(doc, provider);
+      updatePanel(doc, win, provider);
     }, 1000);
     maintainCaptions(doc, win, provider);
 
-    win.addEventListener("pagehide", () => stopStreaming(doc, win, provider), {
-      once: true,
-    });
-    updatePanel(doc, provider);
+    const onBeforeUnload = (e) => {
+      if (!state.running) return;
+      scan(false, true);
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    const onPageHide = () => {
+      if (!state.running) return;
+      scan(false, true);
+      queueFlush(state);
+    };
+    const onVisibility = () => {
+      if (state.running && doc.visibilityState === "hidden") {
+        scan(false, true);
+        queueFlush(state);
+      }
+    };
+    win.addEventListener("beforeunload", onBeforeUnload);
+    win.addEventListener("pagehide", onPageHide);
+    doc.addEventListener("visibilitychange", onVisibility);
+    state.cleanupListeners = () => {
+      win.removeEventListener("beforeunload", onBeforeUnload);
+      win.removeEventListener("pagehide", onPageHide);
+      doc.removeEventListener("visibilitychange", onVisibility);
+    };
+    updatePanel(doc, win, provider);
   }
 
   async function stopStreaming(doc = root.document, win = root, provider = providers.googleMeet) {
@@ -437,23 +647,40 @@
     state.running = false;
     win.clearInterval(state.stabilityTimer);
     state.observer?.disconnect();
+    state.cleanupListeners?.();
     provider.getItems(doc).forEach((el) => trackItem(el, state));
     for (const [el, entry] of state.seenItems) {
       refreshItem(el, state);
-      await writeItem(entry, state);
+      entry.finalized = true;
     }
-    await state.writeQueue;
+    state.dirty = true;
+    saveRecovery(win, state);
     const meta = provider.getMeta(doc, win);
     const elapsed = formatDuration(Date.now() - state.startedAt);
-    try {
-      await state.writable.write(
-        `\n---\n\n*Stopped: ${new Date().toLocaleString()} - Duration: ${meta.duration || elapsed}*\n`,
-      );
-      await state.writable.close();
-    } catch {}
+    const footer = `\n---\n\n*Stopped: ${new win.Date().toLocaleString()} - Duration: ${meta.duration || elapsed}*\n`;
+    const ok = await queueFlush(state, footer);
+    if (ok) clearRecovery(win, provider);
     root[provider.stateKey] = null;
-    updatePanel(doc, provider);
+    updatePanel(doc, win, provider);
   }
+
+  async function recoverTranscript(doc = root.document, win = root, provider = providers.googleMeet) {
+    const rec = loadRecovery(win, provider);
+    if (!rec) return false;
+    try {
+      const picked = await acquireFileHandle(doc, win, provider, rec.filename);
+      if (!picked) return false;
+      await commitFile(picked.fileHandle, rec.markdown);
+      clearRecovery(win, provider);
+      updatePanel(doc, win, provider);
+      return true;
+    } catch (e) {
+      if (e?.name !== "AbortError") console.error("meetcaptions:", e);
+      return false;
+    }
+  }
+
+  // ---------- Floating draggable panel ----------
 
   function ids(provider) {
     const prefix = `meetcaptions-${provider.id}`;
@@ -462,11 +689,13 @@
       status: `${prefix}-status`,
       record: `${prefix}-record`,
       copy: `${prefix}-copy`,
+      folder: `${prefix}-folder`,
+      recovery: `${prefix}-recovery`,
       close: `${prefix}-close`,
     };
   }
 
-  function updatePanel(doc = root.document, provider = providers.googleMeet) {
+  function updatePanel(doc = root.document, win = root, provider = providers.googleMeet) {
     const panelIds = ids(provider);
     const statusEl = doc.getElementById(panelIds.status);
     const btn = doc.getElementById(panelIds.record);
@@ -474,15 +703,33 @@
     const state = getStreamState(provider);
     const disabled = doc.getElementById(panelIds.panel)?.dataset.captionsDisabled === "true";
     if (state?.running) {
-      statusEl.textContent = `Recording... (${state.savedCount} turns saved; file saved on Stop)`;
+      const where = state.dirName ? ` in “${state.dirName}”` : "";
+      statusEl.textContent = `Recording… (${state.savedCount} turns saved${where})`;
       statusEl.style.color = disabled ? "#fff4dc" : "#f38ba8";
-      btn.textContent = "Stop Recording";
+      btn.textContent = "Stop";
       btn.style.background = "#f38ba8";
     } else {
       statusEl.textContent = "Ready";
       statusEl.style.color = disabled ? "#fff4dc" : "#a6e3a1";
-      btn.textContent = "Start Recording";
+      btn.textContent = "Record";
       btn.style.background = "#a6e3a1";
+    }
+    const folderBtn = doc.getElementById(panelIds.folder);
+    if (folderBtn) {
+      const dir = root[dirStateKey(provider)];
+      folderBtn.textContent = dir?.name ? `Folder: ${dir.name}` : "Folder…";
+      folderBtn.style.display = typeof win?.showDirectoryPicker === "function" ? "" : "none";
+    }
+    const recBox = doc.getElementById(panelIds.recovery);
+    if (recBox) {
+      const rec = !state?.running ? loadRecovery(win, provider) : null;
+      if (rec) {
+        recBox.style.display = "";
+        const label = recBox.querySelector("[data-recovery-label]");
+        if (label) label.textContent = `Unsaved: ${rec.filename} (${rec.turns} turns)`;
+      } else {
+        recBox.style.display = "none";
+      }
     }
   }
 
@@ -491,6 +738,7 @@
     const existing = doc.getElementById(panelIds.panel);
     if (existing) {
       existing.style.display = existing.style.display === "none" ? "" : "none";
+      if (existing.style.display !== "none") updatePanel(doc, win, provider);
       return;
     }
     const panel = doc.createElement("div");
@@ -507,7 +755,8 @@
       fontFamily: "Arial, sans-serif",
       fontSize: "13px",
       boxShadow: "0 4px 24px rgba(0,0,0,.5)",
-      minWidth: "220px",
+      minWidth: "240px",
+      maxWidth: "320px",
       border: "1px solid #313244",
     });
     const makeEl = (tag, styles, text) => {
@@ -524,6 +773,7 @@
       marginBottom: "8px",
       cursor: "grab",
       touchAction: "none",
+      userSelect: "none",
     });
     const title = makeEl("strong", { fontSize: "14px" }, provider.title);
     const closeBtn = makeEl(
@@ -542,8 +792,57 @@
     closeBtn.id = panelIds.close;
     header.append(title, closeBtn);
 
-    const status = makeEl("div", { marginBottom: "10px", color: "#a6e3a1", fontSize: "12px" }, "Ready");
+    const status = makeEl("div", { marginBottom: "8px", color: "#a6e3a1", fontSize: "12px" }, "Ready");
     status.id = panelIds.status;
+
+    const captionStatus = makeEl("div", {
+      marginBottom: "8px",
+      fontSize: "12px",
+      maxWidth: "280px",
+    });
+    captionStatus.id = `${panelIds.panel}-captions`;
+    captionStatus.setAttribute("role", "status");
+
+    const recBox = makeEl("div", {
+      display: "none",
+      marginBottom: "8px",
+      padding: "6px 8px",
+      borderRadius: "8px",
+      background: "rgba(250, 179, 135, 0.16)",
+      border: "1px solid #fab387",
+      fontSize: "12px",
+    });
+    recBox.id = panelIds.recovery;
+    const recLabel = makeEl("div", { marginBottom: "6px", wordBreak: "break-word" });
+    recLabel.setAttribute("data-recovery-label", "true");
+    const recRow = makeEl("div", { display: "flex", gap: "6px", flexWrap: "wrap" });
+    const smallBtnStyle = (bg) => ({
+      background: bg,
+      color: "#1e1e2e",
+      border: "none",
+      borderRadius: "5px",
+      padding: "3px 8px",
+      cursor: "pointer",
+      fontSize: "11px",
+      fontWeight: "600",
+    });
+    const recSaveBtn = makeEl("button", smallBtnStyle("#fab387"), "Recover");
+    const recCopyBtn = makeEl("button", smallBtnStyle("#89b4fa"), "Copy");
+    const recDismissBtn = makeEl(
+      "button",
+      {
+        background: "none",
+        color: "inherit",
+        border: "1px solid currentColor",
+        borderRadius: "5px",
+        padding: "3px 8px",
+        cursor: "pointer",
+        fontSize: "11px",
+      },
+      "Dismiss",
+    );
+    recRow.append(recSaveBtn, recCopyBtn, recDismissBtn);
+    recBox.append(recLabel, recRow);
 
     const btnRow = makeEl("div", {
       display: "flex",
@@ -562,7 +861,7 @@
         fontSize: "12px",
         fontWeight: "600",
       },
-      "Start Recording",
+      "Record",
     );
     recordBtn.id = panelIds.record;
     const copyBtn = makeEl(
@@ -580,17 +879,45 @@
       "Copy",
     );
     copyBtn.id = panelIds.copy;
-    btnRow.append(recordBtn, copyBtn);
+    const folderBtn = makeEl(
+      "button",
+      {
+        background: "#45475a",
+        color: "#cdd6f4",
+        border: "none",
+        borderRadius: "6px",
+        padding: "5px 10px",
+        cursor: "pointer",
+        fontSize: "12px",
+        maxWidth: "160px",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+      },
+      "Folder…",
+    );
+    folderBtn.id = panelIds.folder;
+    btnRow.append(recordBtn, copyBtn, folderBtn);
 
-    const captionStatus = makeEl("div", {
-      marginBottom: "8px",
-      fontSize: "12px",
-      maxWidth: "280px",
-    });
-    captionStatus.id = `${panelIds.panel}-captions`;
-    captionStatus.setAttribute("role", "status");
-    panel.append(header, status, captionStatus, btnRow);
+    panel.append(header, status, captionStatus, recBox, btnRow);
     doc.body.appendChild(panel);
+
+    const clampPanel = (left, top) => {
+      const maxLeft = Math.max(0, win.innerWidth - panel.offsetWidth);
+      const maxTop = Math.max(0, win.innerHeight - panel.offsetHeight);
+      const x = Math.max(0, Math.min(maxLeft, left));
+      const y = Math.max(0, Math.min(maxTop, top));
+      panel.style.left = `${x}px`;
+      panel.style.top = `${y}px`;
+      panel.style.right = "auto";
+      return { left: x, top: y };
+    };
+
+    try {
+      const saved = JSON.parse(win.localStorage?.getItem(posKey(provider)) || "null");
+      if (saved && typeof saved.left === "number" && typeof saved.top === "number") clampPanel(saved.left, saved.top);
+    } catch {}
+
     let drag = null;
     header.addEventListener("pointerdown", (event) => {
       if (event.target.closest("button")) return;
@@ -606,24 +933,31 @@
     });
     const movePanel = (event) => {
       if (!drag) return;
-      const maxLeft = Math.max(0, win.innerWidth - panel.offsetWidth);
-      const maxTop = Math.max(0, win.innerHeight - panel.offsetHeight);
-      panel.style.left = `${Math.max(0, Math.min(maxLeft, drag.left + event.clientX - drag.x))}px`;
-      panel.style.top = `${Math.max(0, Math.min(maxTop, drag.top + event.clientY - drag.y))}px`;
-      panel.style.right = "auto";
+      const pos = clampPanel(drag.left + event.clientX - drag.x, drag.top + event.clientY - drag.y);
+      try {
+        win.localStorage?.setItem(posKey(provider), JSON.stringify(pos));
+      } catch {}
     };
     const endDrag = () => {
       drag = null;
       header.style.cursor = "grab";
     };
+    const onResize = () => {
+      if (panel.style.right === "auto") {
+        const rect = panel.getBoundingClientRect();
+        clampPanel(rect.left, rect.top);
+      }
+    };
     doc.addEventListener("pointermove", movePanel);
     doc.addEventListener("pointerup", endDrag);
     doc.addEventListener("pointercancel", endDrag);
+    win.addEventListener("resize", onResize);
     closeBtn.onclick = () => {
       endDrag();
       doc.removeEventListener("pointermove", movePanel);
       doc.removeEventListener("pointerup", endDrag);
       doc.removeEventListener("pointercancel", endDrag);
+      win.removeEventListener("resize", onResize);
       panel.remove();
     };
     copyBtn.onclick = () => copyCaptions(doc, win, nav, provider);
@@ -631,7 +965,32 @@
       if (getStreamState(provider)?.running) await stopStreaming(doc, win, provider);
       else await startStreaming(doc, win, provider);
     };
-    updatePanel(doc, provider);
+    folderBtn.onclick = async () => {
+      try {
+        await pickFolder(doc, win, provider);
+      } catch (e) {
+        if (e?.name !== "AbortError") console.error("meetcaptions:", e);
+      }
+    };
+    recSaveBtn.onclick = () => recoverTranscript(doc, win, provider);
+    recCopyBtn.onclick = async () => {
+      const rec = loadRecovery(win, provider);
+      if (rec) await copyText(rec.markdown, doc, nav);
+    };
+    recDismissBtn.onclick = () => {
+      clearRecovery(win, provider);
+      updatePanel(doc, win, provider);
+    };
+
+    updatePanel(doc, win, provider);
+    if (typeof win.showDirectoryPicker === "function" && !root[dirStateKey(provider)]) {
+      loadSavedDir(win).then((saved) => {
+        if (saved && !root[dirStateKey(provider)]) {
+          root[dirStateKey(provider)] = saved;
+          updatePanel(doc, win, provider);
+        }
+      });
+    }
   }
 
   function apiFor(provider) {
@@ -641,6 +1000,7 @@
       getMeta: (doc = root.document, win = root) => provider.getMeta(doc, win),
       startStreaming: (doc = root.document, win = root) => startStreaming(doc, win, provider),
       stopStreaming: (doc = root.document, win = root) => stopStreaming(doc, win, provider),
+      recoverTranscript: (doc = root.document, win = root) => recoverTranscript(doc, win, provider),
       showPanel: (doc = root.document, win = root, nav = root.navigator) => showPanel(doc, win, nav, provider),
       scrape: (doc = root.document, win = root, nav = root.navigator) => {
         showPanel(doc, win, nav, provider);

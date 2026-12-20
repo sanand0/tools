@@ -6,10 +6,15 @@ Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting 
 
 1. Visit the tool page and drag the matching captions button to your bookmarks bar.
 2. Join a Google Meet or Microsoft Teams meeting.
-3. Click the bookmarklet - a floating control panel appears in the top-right corner and captions are enabled automatically.
+3. Click the bookmarklet - a floating, draggable control panel appears (position is remembered per site) and captions are enabled automatically.
 4. **Copy** copies a snapshot of the currently visible captions to the clipboard as Markdown.
-5. **Start Recording** opens a save-file dialog, then continuously writes captions to a local `.md` file as speakers talk.
-6. **Stop Recording** flushes any pending text and closes the file. The `.md` file is only finalized on Stop; Chrome writes to a `.crswap` swap file during recording.
+5. **Record** saves captions into a chosen local folder (remembered per site, reusing the **Record Meeting** folder if already set; click **Folder…** to change it) as `gmeet-…md` or `teams-…md`.
+6. **Stop** flushes any remaining text and appends the stop time and duration.
+
+Crash recovery and closing without stopping:
+
+- The `.md` file is committed to disk continuously as turns settle (and at least every 10 seconds during ongoing speech), not only on Stop.
+- Closing or reloading the tab while recording asks for confirmation. If you leave anyway or the browser crashes, the latest captions are saved synchronously to `localStorage` and flushed to disk; next time you open the bookmarklet on that site, a **Recover** banner lets you save or copy the unsaved transcript.
 
 The bookmarklet retries delayed controls and menus until captions are first enabled. After that, turning captions off is respected as an intentional pause: the captions dialog changes to a strong amber background with contrasting cream text and says **Captions disabled — not capturing speech**. Re-enable captions manually to resume capture in the same recording. If the meeting UI is unrecognized, the panel asks you to enable captions manually and keeps retrying. Control labels currently support English meeting UIs.
 
@@ -88,6 +93,6 @@ Timestamps show minutes and seconds elapsed since recording started.
 
 Each bookmarklet injects JavaScript into the meeting page. No external requests are made after injection - everything runs locally in the browser. The MP4 bookmarklet changes the existing background input's `accept` attribute and clicks that input within the bookmarklet's user gesture.
 
-Google Meet captions are read from the captions region with structural fallbacks for Meet's obfuscated class names. Microsoft Teams captions are read from visible `role="log"` entries, using `data-tid="author"` for the speaker and `data-tid="closed-caption-text"` for the caption text.
+Google Meet captions are read from the captions region with structural fallbacks for Meet's obfuscated class names. Microsoft Teams captions are read from `[data-tid="closed-caption-text"]` / `[data-tid="author"]` turn containers (with a fallback to `role="log"`).
 
-Both providers observe the meeting document with a `MutationObserver` plus a 1-second polling interval to discover late or replaced caption regions. File writes are serialized to preserve turn order during removals and Stop. When a caption remains unchanged for 4 polls, it is written to the file. If the meeting app later corrects the same caption element, the bookmarklet overwrites the last file entry in place using `FileSystemWritableFileStream.seek()` and `truncate()`.
+Both providers observe the meeting document with a `MutationObserver` plus a 1-second polling interval to discover late or replaced caption regions. File writes are serialized and atomically committed via `FileSystemFileHandle.createWritable()` + `close()` whenever turns stabilize, leave the DOM, or every 10 seconds while speaking, while `localStorage` keeps an up-to-date recovery snapshot until a clean Stop.

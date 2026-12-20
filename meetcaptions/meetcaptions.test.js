@@ -280,9 +280,9 @@ describe("showPanel", () => {
     expect(document.getElementById("meetcaptions-google-meet-panel").style.display).toBe("");
   });
 
-  it("panel contains Start Recording and Copy buttons", () => {
+  it("panel contains Record and Copy buttons", () => {
     window.meetcaptions.googleMeet.showPanel(document, window, window.navigator);
-    expect(document.getElementById("meetcaptions-google-meet-record")?.textContent?.trim()).toMatch(/Start Recording/);
+    expect(document.getElementById("meetcaptions-google-meet-record")?.textContent?.trim()).toBe("Record");
     expect(document.getElementById("meetcaptions-google-meet-copy")).not.toBeNull();
   });
 
@@ -432,10 +432,10 @@ describe("streaming", () => {
     window.meetcaptions.googleMeet.showPanel(document, window, window.navigator);
     await window.meetcaptions.googleMeet.startStreaming(document, window);
 
-    expect(document.getElementById("meetcaptions-google-meet-record")?.textContent?.trim()).toMatch(/Stop Recording/);
+    expect(document.getElementById("meetcaptions-google-meet-record")?.textContent?.trim()).toBe("Stop");
 
     await window.meetcaptions.googleMeet.stopStreaming(document, window);
-    expect(document.getElementById("meetcaptions-google-meet-record")?.textContent?.trim()).toMatch(/Start Recording/);
+    expect(document.getElementById("meetcaptions-google-meet-record")?.textContent?.trim()).toBe("Record");
   });
 });
 
@@ -524,7 +524,7 @@ describe("Teams captions", () => {
   it("uses a distinct Teams panel id", () => {
     window.meetcaptions.teams.showPanel(document, window, window.navigator);
     expect(document.getElementById("meetcaptions-teams-panel")).not.toBeNull();
-    expect(document.getElementById("meetcaptions-teams-record")?.textContent?.trim()).toMatch(/Start Recording/);
+    expect(document.getElementById("meetcaptions-teams-record")?.textContent?.trim()).toBe("Record");
   });
 });
 
@@ -649,7 +649,8 @@ describe.each([
     first.remove();
     await vi.advanceTimersByTimeAsync(1000);
     expect(writable.written).toContain("Kickoff is at 10 AM.");
-    expect(writable.close).not.toHaveBeenCalled();
+    expect(state.running).toBe(true);
+    expect(writable.close).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(5000);
     expect(document.getElementById(`meetcaptions-${id}-panel-warning`)).toBeNull();
     const second = restoreCaptions();
@@ -662,6 +663,159 @@ describe.each([
     expect(writable.written).toContain("After captions were re-enabled.");
     expect(writable.written).toContain("Kickoff is at 10 AM.");
     expect(writable.written.match(/## /g).length).toBe(provider === "teams" ? 6 : 8);
-    expect(writable.close).toHaveBeenCalledTimes(1);
+    expect(writable.written).toContain("*Stopped:");
+  });
+});
+
+describe("Teams v2 DOM, folder saving, and crash recovery", () => {
+  let page, window, document;
+
+  beforeAll(() => vi.useFakeTimers());
+  afterAll(() => vi.useRealTimers());
+
+  beforeEach(() => {
+    page = browser.newPage();
+    ({ window, document } = page.mainFrame);
+    window.setTimeout = setTimeout;
+    window.setInterval = setInterval;
+    window.clearInterval = clearInterval;
+    window.Date = Date;
+    window.eval(scriptSource);
+  });
+
+  afterEach(async () => {
+    if (window.__meetcaptionsTeamsState?.running) await window.meetcaptions.teams.stopStreaming(document, window);
+    window.clearInterval(window.__meetcaptionsTeamsStateControls?.timer);
+    page.close();
+  });
+
+  it("extracts Teams captions from ChatMessageCompact without role=log", () => {
+    document.body.innerHTML = `
+      <div data-tid="closed-caption-renderer-wrapper" aria-label="Live Captions">
+        <div class="fui-ChatMessageCompact">
+          <div class="fui-ChatMessageCompact__body">
+            <div>
+              <div><span data-tid="author">Anand S</span></div>
+              <div><span data-tid="closed-caption-text">Testing Teams without role log.</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    const md = window.meetcaptions.teams.extractCaptions(document);
+    expect(md).toContain("## Anand S");
+    expect(md).toContain("Testing Teams without role log.");
+  });
+
+  it("saves into a picked folder via showDirectoryPicker and remembers it across recordings", async () => {
+    const files = new Map();
+    const dirHandle = {
+      name: "transcripts",
+      queryPermission: vi.fn(() => Promise.resolve("granted")),
+      getFileHandle: vi.fn((name) => {
+        const writable = makeWritable();
+        files.set(name, writable);
+        return Promise.resolve({ createWritable: vi.fn(() => Promise.resolve(writable)) });
+      }),
+    };
+    window.showDirectoryPicker = vi.fn(() => Promise.resolve(dirHandle));
+    vi.setSystemTime(new Date("2026-12-20T08:00:00.000Z"));
+
+    await window.meetcaptions.teams.startStreaming(document, window);
+    await window.meetcaptions.teams.stopStreaming(document, window);
+    vi.setSystemTime(new Date("2026-12-20T08:05:00.000Z"));
+    await window.meetcaptions.teams.startStreaming(document, window);
+    await window.meetcaptions.teams.stopStreaming(document, window);
+
+    expect(window.showDirectoryPicker).toHaveBeenCalledTimes(1);
+    expect([...files.keys()]).toEqual([
+      "teams-captions-2026-12-20-08-00-00.md",
+      "teams-captions-2026-12-20-08-05-00.md",
+    ]);
+  });
+
+  it("remembers dragged Teams panel position across reopen", () => {
+    window.meetcaptions.teams.showPanel(document, window, window.navigator);
+    const panel = document.getElementById("meetcaptions-teams-panel");
+    const header = panel.firstElementChild;
+    header.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 50 }));
+    document.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, clientX: 120, clientY: 110 }));
+    document.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true }));
+    document.getElementById("meetcaptions-teams-close").click();
+
+    window.meetcaptions.teams.showPanel(document, window, window.navigator);
+    const reopened = document.getElementById("meetcaptions-teams-panel");
+    expect(reopened.style.left).toBe("70px");
+    expect(reopened.style.top).toBe("60px");
+  });
+
+  it("saves in-progress captions on pagehide and offers crash recovery on next open", async () => {
+    const writable = makeWritable();
+    window.showSaveFilePicker = makeFilePicker(writable);
+    document.body.innerHTML = `
+      <div class="fui-ChatMessageCompact">
+        <span data-tid="author">Anand S</span>
+        <span data-tid="closed-caption-text">Spoken right before closing tab.</span>
+      </div>
+    `;
+    await window.meetcaptions.teams.startStreaming(document, window);
+
+    // Simulate abrupt tab close without clicking Stop
+    window.dispatchEvent(new window.Event("pagehide"));
+    await vi.advanceTimersByTimeAsync(50);
+
+    // File was already committed on pagehide, AND localStorage holds a recovery snapshot
+    expect(writable.written).toContain("Spoken right before closing tab.");
+    const raw = window.localStorage.getItem("meetcaptions-recovery-teams");
+    expect(raw).toContain("Spoken right before closing tab.");
+
+    // Simulate next session opening the panel: recovery banner is visible and Recover saves it
+    window.__meetcaptionsTeamsState = null;
+    const recoveredWritable = makeWritable();
+    window.showSaveFilePicker = makeFilePicker(recoveredWritable);
+    window.meetcaptions.teams.showPanel(document, window, window.navigator);
+    const recBox = document.getElementById("meetcaptions-teams-recovery");
+    expect(recBox.style.display).toBe("");
+    recBox.querySelector("button").click();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(recoveredWritable.written).toContain("Spoken right before closing tab.");
+    expect(window.localStorage.getItem("meetcaptions-recovery-teams")).toBeNull();
+    expect(recBox.style.display).toBe("none");
+  });
+
+  it("re-enables captions automatically when a new Teams meeting starts after leaving one", async () => {
+    const hangup = document.createElement("button");
+    hangup.id = "hangup-button";
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-tid", "closed-caption-renderer-wrapper");
+    document.body.append(hangup, wrapper);
+
+    window.meetcaptions.teams.scrape(document, window, window.navigator);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(document.getElementById("meetcaptions-teams-panel-captions").textContent).toBe("Captions enabled");
+
+    // Leave meeting: hangup and captions disappear
+    hangup.remove();
+    wrapper.remove();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    // Join a new meeting without captions: bookmarklet should click More -> Language -> Show live captions
+    const showCaptions = vi.fn(() => document.body.append(wrapper));
+    const moreBtn = document.createElement("button");
+    moreBtn.id = "callingButtons-showMoreBtn";
+    moreBtn.onclick = () => {
+      moreBtn.setAttribute("aria-expanded", "true");
+      const ccBtn = document.createElement("button");
+      ccBtn.setAttribute("data-tid", "closed-captions-button-off");
+      ccBtn.textContent = "Show live captionsAlt+Shift+C";
+      ccBtn.onclick = showCaptions;
+      document.body.append(ccBtn);
+    };
+    document.body.append(moreBtn);
+
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(showCaptions).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("meetcaptions-teams-panel-captions").textContent).toBe("Captions enabled");
   });
 });
