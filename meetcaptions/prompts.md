@@ -1,5 +1,32 @@
 # Prompts
 
+## Teams captions - metadata parity, 21 Dec 2026
+
+<!--
+cd ~/code/scripts
+agy --model gemini-4-neon --effort medium
+-->
+
+Update the Teams captions bookmarklet under meetcaptions/ to be on par with the features in the Google Meet captions bookmarklet.
+Currently, the metadata seems a gap. For example compare the first few lines of:
+
+- teams-captions-2026-12-21-05-01-55.md
+- gmeet-zun-bxtt-ejr-2026-12-21-04-30-34.md
+
+The gmeet has a lot more details - which can be captured on Teams as well, I'm sure.
+
+My aim is that when I use ~/code/scripts/callprompt, e.g. `callprompt Ventura`, it should match teams-captions-2026-12-21-05-01-55.md and succeed (because the meeting title included the word "Ventura").
+I would also like the captions enabling to be more robust and faster if possible.
+Also persist the save folder location - it didn't persist from my last selection. (But maybe because that was on teams.cloud.microsoft and my current meeting was teams.microsoft.com?)
+I have a teams.cloud.microsoft window open - feel free to test using that.
+Replace the bookmarklet on my Edge browser - you may use it via CDP localhost:9222 - see devtools skill. Prefer background browsing.
+
+---
+
+Clean up unnecessary files, config, code, etc. Commit both repos (including prompts.md) and push.
+
+<!-- agy --conversation=19e4e380-04f1-4a1f-8aa4-ba93e0197c7b -->
+
 ## Teams bookmarket, 20 Dec 2026
 
 <!--

@@ -144,7 +144,7 @@
     const speaker = normalize(getMeetSpeakerEl(item)?.textContent || "");
     const text = normalize(getMeetTextEl(item)?.textContent || "");
     if (!speaker || !text) return null;
-    return { speaker: escapeMarkdown(speaker), text: escapeMarkdown(text) };
+    return { speaker: escapeMarkdown(speaker), rawSpeaker: speaker, text: escapeMarkdown(text) };
   }
 
   function getMeetMeta(doc = root.document, win = root) {
@@ -182,20 +182,30 @@
 
   function getMeetingId(win) {
     const location = win.location || {};
-    const url = new URL(
-      location.href || `${location.pathname || "/"}${location.search || ""}`,
-      "https://invalid.local/",
-    );
-    const queryId = url.searchParams.get("meetingId") || url.searchParams.get("threadId");
-    const segments = url.pathname.split("/").filter(Boolean).map((part) => {
-      try {
-        return decodeURIComponent(part);
-      } catch {
-        return part;
-      }
-    });
-    const joinIndex = segments.findIndex((part) => part.toLowerCase() === "meetup-join");
-    const id = queryId || (joinIndex >= 0 ? segments[joinIndex + 1] : "") || "";
+    const raw = location.href || `${location.pathname || "/"}${location.search || ""}${location.hash || ""}`;
+    const url = new URL(raw, "https://invalid.local/");
+    const hashUrl = url.hash?.startsWith("#/") ? new URL(url.hash.slice(1), "https://invalid.local/") : null;
+    const queryId =
+      url.searchParams.get("meetingId") ||
+      url.searchParams.get("threadId") ||
+      hashUrl?.searchParams.get("meetingId") ||
+      hashUrl?.searchParams.get("threadId");
+    const parseSegments = (pathname) =>
+      pathname
+        .split("/")
+        .filter(Boolean)
+        .map((part) => {
+          try {
+            return decodeURIComponent(part);
+          } catch {
+            return part;
+          }
+        });
+    const findJoinId = (segments) => {
+      const joinIndex = segments.findIndex((part) => part.toLowerCase() === "meetup-join");
+      return joinIndex >= 0 ? segments[joinIndex + 1] || "" : "";
+    };
+    const id = queryId || findJoinId(parseSegments(url.pathname)) || (hashUrl ? findJoinId(parseSegments(hashUrl.pathname)) : "") || "";
     return id.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
   }
 
@@ -203,17 +213,32 @@
     const speaker = normalize(item.querySelector('[data-tid="author"]')?.textContent || "");
     const text = normalize(item.querySelector('[data-tid="closed-caption-text"]')?.textContent || "");
     if (!speaker || !text) return null;
-    return { speaker: escapeMarkdown(speaker), text: escapeMarkdown(text) };
+    return { speaker: escapeMarkdown(speaker), rawSpeaker: speaker, text: escapeMarkdown(text) };
+  }
+
+  function getTeamsTitle(doc) {
+    const explicit = normalize(doc.querySelector('[data-tid="call-title"], [data-tid="meeting-title"]')?.textContent || "");
+    if (explicit) return explicit;
+    return normalize(
+      doc.title
+        .replace(/^\(\d+\)\s*/, "")
+        .replace(/\s*\|\s*Microsoft Teams$/, "")
+        .replace(/^(?:Activity|Chat|Teams|Calendar|Calls|Files|Meet)\s*\|\s*/i, ""),
+    );
   }
 
   function getTeamsMeta(doc = root.document, win = root) {
+    const domParticipants = [
+      ...doc.querySelectorAll(
+        '[data-tid="participant-info-nametag"], [data-tid="roster-participant"], [data-tid="attendee-role-name"]',
+      ),
+    ].map((el) => normalize(el.textContent));
+    const captionAuthors = getTeamsItems(doc).map((item) => normalize(item.querySelector('[data-tid="author"]')?.textContent));
     return {
-      title: normalize(doc.title.replace(/\s*\|\s*Microsoft Teams$/, "")),
+      title: getTeamsTitle(doc),
       code: getMeetingId(win),
-      duration: "",
-      participants: [
-        ...new Set(getTeamsItems(doc).map((item) => normalize(item.querySelector('[data-tid="author"]')?.textContent))),
-      ].filter(Boolean),
+      duration: normalize(doc.querySelector('[data-tid="call-duration"]')?.textContent || ""),
+      participants: [...new Set([...domParticipants, ...captionAuthors])].filter(Boolean),
     };
   }
 
@@ -252,11 +277,19 @@
     const key = `${provider.stateKey}Controls`;
     const enabledKey = `${provider.stateKey}CaptionsSeen`;
     if (root[key]) return;
-    const control = { timer: null, lastClick: -Infinity, lastAction: null, inCallSeen: false };
+    const control = {
+      timer: null,
+      stepTimer: null,
+      lastClick: -Infinity,
+      lastAction: null,
+      enableClickedAt: -Infinity,
+      inCallSeen: false,
+    };
     root[key] = control;
     const tick = () => {
       if (!doc.getElementById(ids(provider).panel) && !getStreamState(provider)?.running) {
         win.clearInterval(control.timer);
+        win.clearTimeout?.(control.stepTimer);
         root[key] = null;
         return;
       }
@@ -270,6 +303,7 @@
         else if (control.inCallSeen) {
           // Meeting ended in Teams SPA; reset so the next meeting auto-enables captions.
           control.inCallSeen = false;
+          control.enableClickedAt = -Infinity;
           root[enabledKey] = false;
         }
       }
@@ -290,7 +324,7 @@
             elements.find((el) => /captions/i.test(label(el)) && el.getAttribute("aria-pressed") === "true") ||
             getMeetRegion(doc)
           : doc.querySelector(
-              '[data-tid="closed-caption-renderer-wrapper"], [aria-label="Live Captions"], [data-tid="closed-captions-button-on"]',
+              '[data-tid="closed-caption-renderer-wrapper"], [data-tid="closed-caption-v2-window-wrapper"], [aria-label="Live Captions"], [data-tid="closed-captions-button-on"], [data-tid="captions-panel-dismiss-button"]',
             ) ||
             find(/^(hide|turn off|disable) (live )?captions/i) ||
             getTeamsItems(doc).some((el) => readTeamsTurn(el));
@@ -313,10 +347,12 @@
       }
       // Once captions have been enabled, respect intentional off-the-record pauses.
       if (on || root[enabledKey]) return;
-      let action =
+      const enableAction =
         (provider.id === "teams" &&
           elements.find((el) => el.getAttribute("data-tid") === "closed-captions-button-off")) ||
         find(/^(turn on|enable|show) (live )?(closed )?captions/i);
+      let action = enableAction;
+      const isMenuStep = !enableAction;
       if (!action && provider.id === "google-meet") {
         action = find(/^captions( and translation)?$/i);
       } else if (!action && provider.id === "teams") {
@@ -329,9 +365,11 @@
           ) ||
           find(/^more( actions)?$/i);
       }
-      // Advance quickly across distinct menu levels, but wait 3s before retrying the same control.
+      // After clicking the final enable-captions button, give Teams/Meet time to mount captions
+      // before re-opening the More menu; traverse distinct menu levels quickly (~150ms).
       const now = Date.now();
-      const cooldown = action === control.lastAction ? 3000 : 600;
+      if (isMenuStep && now - control.enableClickedAt < 6000) return;
+      const cooldown = action === control.lastAction ? 3000 : 150;
       if (
         action &&
         now - control.lastClick >= cooldown &&
@@ -341,7 +379,12 @@
       ) {
         control.lastClick = now;
         control.lastAction = action;
+        if (!isMenuStep) control.enableClickedAt = now;
         action.click();
+        if (isMenuStep && typeof win.setTimeout === "function") {
+          win.clearTimeout?.(control.stepTimer);
+          control.stepTimer = win.setTimeout(tick, 160);
+        }
       }
     };
     control.timer = win.setInterval(tick, 1000);
@@ -418,7 +461,7 @@
   }
 
   async function pickFolder(doc, win, provider) {
-    const handle = await win.showDirectoryPicker({ mode: "readwrite" });
+    const handle = await win.showDirectoryPicker({ id: "meetcaptions", mode: "readwrite" });
     root[dirStateKey(provider)] = handle;
     await saveDir(win, handle);
     updatePanel(doc, win, provider);
@@ -452,11 +495,47 @@
     return null;
   }
 
+  const formatIso = (ms) => new Date(ms).toISOString();
+
+  function renderHeader(state) {
+    const lines = [`# ${escapeMarkdown(state.title || state.provider.title)}`, ""];
+    if (state.code) lines.push(`- **Meeting code**: ${state.code}`);
+    lines.push(`- **Started**: ${formatIso(state.startedAt)}`);
+    const participants = [...state.participants].filter(Boolean);
+    if (participants.length) lines.push(`- **Participants**: ${participants.map(escapeMarkdown).join(", ")}`);
+    if (state.lastObservedAt) lines.push(`- **Last observed**: ${formatIso(state.lastObservedAt)}`);
+    if (state.endedAt) lines.push(`- **Ended**: ${formatIso(state.endedAt)}`);
+    lines.push("", "---", "");
+    return lines.join("\n");
+  }
+
   function renderTranscript(state, footer = "") {
     const body = state.turns
       .map((t) => `\n## ${t.speaker} [${formatDuration(t.firstSeenAt - state.startedAt)}]\n\n${t.text}\n`)
       .join("");
-    return `${state.header}${body}${footer}`;
+    return `${renderHeader(state)}${body}${footer}`;
+  }
+
+  function refreshMeta(doc, win, state) {
+    const meta = state.provider.getMeta(doc, win);
+    let changed = false;
+    const isGeneric = (t) => !t || /^(Calendar|Chat|Activity|Teams|Calls|Files|Meet|Microsoft Teams)$/i.test(t);
+    if (meta.title && (!state.title || (isGeneric(state.title) && !isGeneric(meta.title)))) {
+      state.title = meta.title;
+      changed = true;
+    }
+    if (meta.code && !state.code) {
+      state.code = meta.code;
+      changed = true;
+    }
+    for (const p of meta.participants) {
+      if (p && !state.participants.has(p)) {
+        state.participants.add(p);
+        changed = true;
+      }
+    }
+    if (changed) state.dirty = true;
+    return meta;
   }
 
   async function commitFile(fileHandle, content) {
@@ -488,14 +567,17 @@
     if (state.seenItems.has(el)) return false;
     const turn = state.provider.readTurn(el);
     if (!turn) return false;
+    const now = Date.now();
     const entry = {
       ...turn,
-      firstSeenAt: Date.now(),
+      firstSeenAt: now,
       stalePollCount: 0,
       finalized: false,
     };
     state.seenItems.set(el, entry);
     state.turns.push(entry);
+    if (turn.rawSpeaker) state.participants.add(turn.rawSpeaker);
+    state.lastObservedAt = now;
     state.dirty = true;
     return true;
   }
@@ -507,9 +589,12 @@
     if (!turn) return false;
     if (entry.text !== turn.text || entry.speaker !== turn.speaker) {
       entry.speaker = turn.speaker;
+      entry.rawSpeaker = turn.rawSpeaker;
       entry.text = turn.text;
       entry.stalePollCount = 0;
       entry.finalized = false;
+      if (turn.rawSpeaker) state.participants.add(turn.rawSpeaker);
+      state.lastObservedAt = Date.now();
       state.dirty = true;
       return true;
     }
@@ -536,27 +621,18 @@
     if (!picked) return;
 
     const startedAt = Date.now();
-    const header = [
-      `# ${escapeMarkdown(meta.title || provider.title)}`,
-      "",
-      meta.code ? `- **Meeting code**: ${meta.code}` : "",
-      `- **Started**: ${new win.Date(startedAt).toLocaleString()}`,
-      meta.participants.length ? `- **Participants**: ${meta.participants.map(escapeMarkdown).join(", ")}` : "",
-      "",
-      "---",
-      "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
     const state = {
       running: true,
       provider,
       fileHandle: picked.fileHandle,
       filename,
       dirName: picked.dirName,
-      header,
+      title: meta.title || "",
+      code: meta.code || "",
+      participants: new Set(meta.participants),
       startedAt,
+      lastObservedAt: null,
+      endedAt: null,
       turns: [],
       seenItems: new Map(),
       observer: null,
@@ -575,6 +651,7 @@
     const scan = (poll = false, forceSnapshot = false) => {
       let changed = false;
       let shouldFlush = false;
+      if (poll) refreshMeta(doc, win, state);
       provider.getItems(doc).forEach((el) => {
         if (trackItem(el, state)) changed = true;
       });
@@ -653,11 +730,13 @@
       refreshItem(el, state);
       entry.finalized = true;
     }
+    state.endedAt = Date.now();
+    if (state.turns.length && !state.lastObservedAt) state.lastObservedAt = state.endedAt;
+    const meta = refreshMeta(doc, win, state);
     state.dirty = true;
     saveRecovery(win, state);
-    const meta = provider.getMeta(doc, win);
-    const elapsed = formatDuration(Date.now() - state.startedAt);
-    const footer = `\n---\n\n*Stopped: ${new win.Date().toLocaleString()} - Duration: ${meta.duration || elapsed}*\n`;
+    const elapsed = formatDuration(state.endedAt - state.startedAt);
+    const footer = `\n---\n\n*Stopped: ${formatIso(state.endedAt)} - Duration: ${meta.duration || elapsed}*\n`;
     const ok = await queueFlush(state, footer);
     if (ok) clearRecovery(win, provider);
     root[provider.stateKey] = null;

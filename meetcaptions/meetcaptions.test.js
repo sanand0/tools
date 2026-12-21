@@ -818,4 +818,108 @@ describe("Teams v2 DOM, folder saving, and crash recovery", () => {
     expect(showCaptions).toHaveBeenCalledTimes(1);
     expect(document.getElementById("meetcaptions-teams-panel-captions").textContent).toBe("Captions enabled");
   });
+
+  it("writes ISO metadata parity (cleaned title, participants, Last observed, Ended, duration) for Teams", async () => {
+    const writable = makeWritable();
+    window.showSaveFilePicker = makeFilePicker(writable);
+    document.title = "(2) Calendar | Ventura Pranas Appeal | Microsoft Teams";
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { pathname: "/", search: "", hash: "#/l/meetup-join/19%3ameeting_ventura/0" },
+    });
+    document.body.innerHTML = `
+      <span data-tid="call-duration">04:12</span>
+      <div data-tid="participant-info-nametag">Anand S</div>
+      <div class="fui-ChatMessageCompact">
+        <span data-tid="author">Kamatchidevi Venkatesan</span>
+        <span data-tid="closed-caption-text">Opening update.</span>
+      </div>
+    `;
+    vi.setSystemTime(new Date("2026-12-21T05:01:55.000Z"));
+
+    await window.meetcaptions.teams.startStreaming(document, window);
+
+    // Late speaker joins and speaks 30s later
+    vi.setSystemTime(new Date("2026-12-21T05:02:25.000Z"));
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<div class="fui-ChatMessageCompact">
+        <span data-tid="author">Ramya</span>
+        <span data-tid="closed-caption-text">Joining now.</span>
+      </div>`,
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+
+    vi.setSystemTime(new Date("2026-12-21T05:06:07.000Z"));
+    await window.meetcaptions.teams.stopStreaming(document, window);
+
+    expect(writable.written).toContain("# Ventura Pranas Appeal\n\n");
+    expect(writable.written).toContain("- **Meeting code**: 19_meeting_ventura\n");
+    expect(writable.written).toContain("- **Started**: 2026-12-21T05:01:55.000Z\n");
+    expect(writable.written).toContain("- **Participants**: Anand S, Kamatchidevi Venkatesan, Ramya\n");
+    expect(writable.written).toContain("- **Last observed**: 2026-12-21T05:02:25.000Z\n");
+    expect(writable.written).toContain("- **Ended**: 2026-12-21T05:06:07.000Z\n");
+    expect(writable.written).toContain("Duration: 04:12*");
+  });
+
+  it("traverses Teams More -> Language and speech -> Show live captions fast and waits for captions to mount", async () => {
+    const moreClicks = vi.fn();
+    const langClicks = vi.fn();
+    const ccClicks = vi.fn();
+    const moreBtn = document.createElement("button");
+    moreBtn.id = "callingButtons-showMoreBtn";
+    moreBtn.onclick = () => {
+      moreClicks();
+      moreBtn.setAttribute("aria-expanded", "true");
+      const langBtn = document.createElement("button");
+      langBtn.id = "LanguageSpeechMenuControl-id";
+      langBtn.textContent = "Language and speech";
+      langBtn.onclick = () => {
+        langClicks();
+        langBtn.setAttribute("aria-expanded", "true");
+        const ccBtn = document.createElement("button");
+        ccBtn.setAttribute("data-tid", "closed-captions-button-off");
+        ccBtn.textContent = "Show live captionsAlt+Shift+C";
+        ccBtn.onclick = () => {
+          ccClicks();
+          // Teams closes menus immediately while captions mount 4s later
+          moreBtn.setAttribute("aria-expanded", "false");
+          langBtn.remove();
+          ccBtn.remove();
+          window.setTimeout(() => {
+            const wrapper = document.createElement("div");
+            wrapper.setAttribute("data-tid", "closed-caption-renderer-wrapper");
+            document.body.append(wrapper);
+          }, 4000);
+        };
+        document.body.append(ccBtn);
+      };
+      document.body.append(langBtn);
+    };
+    document.body.append(moreBtn);
+
+    window.meetcaptions.teams.scrape(document, window, window.navigator);
+    // All 3 menu steps should complete in < 500ms instead of 3s+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(moreClicks).toHaveBeenCalledTimes(1);
+    expect(langClicks).toHaveBeenCalledTimes(1);
+    expect(ccClicks).toHaveBeenCalledTimes(1);
+
+    // While waiting 4s for Teams to mount captions, More must NOT be clicked again
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(moreClicks).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("meetcaptions-teams-panel-captions").textContent).toBe("Captions enabled");
+  });
+
+  it("passes a stable picker id to showDirectoryPicker", async () => {
+    const dirHandle = {
+      name: "meetcaptions",
+      queryPermission: vi.fn(() => Promise.resolve("granted")),
+      getFileHandle: vi.fn(() => Promise.resolve({ createWritable: vi.fn(() => Promise.resolve(makeWritable())) })),
+    };
+    window.showDirectoryPicker = vi.fn(() => Promise.resolve(dirHandle));
+
+    await window.meetcaptions.teams.startStreaming(document, window);
+    expect(window.showDirectoryPicker).toHaveBeenCalledWith({ id: "meetcaptions", mode: "readwrite" });
+  });
 });

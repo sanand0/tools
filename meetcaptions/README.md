@@ -73,8 +73,11 @@ The recorded file is Markdown with a header followed by one section per speaker 
 ```markdown
 # Meeting title
 
-- **Started**: 7/8/2026, 8:00:00 AM
+- **Meeting code**: abc-defg-hij
+- **Started**: 2026-12-21T05:01:55.000Z
 - **Participants**: Alice, Bob, Carol
+- **Last observed**: 2026-12-21T05:06:00.000Z
+- **Ended**: 2026-12-21T05:06:05.000Z
 
 ---
 
