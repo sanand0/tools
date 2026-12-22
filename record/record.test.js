@@ -20,6 +20,17 @@ import {
   recordingKind,
   slugify,
 } from "./script.js";
+import {
+  DEFAULT_PLACE,
+  STUDIO_ASPECTS,
+  STUDIO_LAYOUTS,
+  layoutRects,
+  normalizePlace,
+  placeFor,
+  resizePlace,
+  studioCameraMode,
+  studioSize,
+} from "./studio.js";
 
 describe("record helpers", () => {
   it("formats local recording timestamps", () => {
@@ -301,5 +312,89 @@ describe("camera preview", () => {
     resolve(stream);
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(true);
+  });
+});
+
+describe("studio layouts", () => {
+  const place = DEFAULT_PLACE;
+  const within = (rect, width, height) =>
+    rect.x >= 0 && rect.y >= 0 && rect.x + rect.w <= width + 0.01 && rect.y + rect.h <= height + 0.01;
+
+  it("sizes the output by shape and short side", () => {
+    expect(studioSize("16:9", 1080)).toEqual([1920, 1080]);
+    expect(studioSize("9:16", 1080)).toEqual([1080, 1920]);
+    expect(studioSize("1:1", 720)).toEqual([720, 720]);
+    expect(studioSize("nonsense", 720)).toEqual([1280, 720]);
+  });
+
+  it("picks the largest 16:9 camera mode up to 1080p", () => {
+    expect(studioCameraMode([[640, 480], [1280, 720], [1920, 1080], [3840, 2160]])).toEqual([1920, 1080]);
+    expect(studioCameraMode([[640, 480], [1280, 960]])).toEqual([1280, 960]);
+    expect(studioCameraMode(null)).toBeNull();
+  });
+
+  it("puts the bubble bottom-left by default, inside the margins", () => {
+    const rects = layoutRects("bubble", 1920, 1080, place, 16 / 9, true);
+    expect(rects.screen).toMatchObject({ x: 0, y: 0, w: 1920, h: 1080 });
+    expect(rects.floating).toBe("camera");
+    const { x, y, w, h, r } = rects.camera;
+    expect(w).toBe(h);
+    expect(r).toBe(w / 2);
+    expect(x).toBe(43);
+    expect(y + h).toBeCloseTo(1080 - 43);
+  });
+
+  it("keeps every layer inside the frame in every layout and shape", () => {
+    for (const aspect of Object.keys(STUDIO_ASPECTS))
+      for (const { id } of STUDIO_LAYOUTS)
+        for (const screenAspect of [16 / 9, 4 / 3, 21 / 9]) {
+          const [width, height] = studioSize(aspect, 1080);
+          const rects = layoutRects(id, width, height, place, screenAspect, true);
+          for (const rect of [rects.screen, rects.camera].filter(Boolean)) expect(within(rect, width, height)).toBe(true);
+          // The screen is never cropped: its rect keeps the screen's shape.
+          if (rects.screen) expect(rects.screen.w / rects.screen.h).toBeCloseTo(screenAspect, 3);
+        }
+  });
+
+  it("splits side by side in landscape and stacks in a tall video", () => {
+    const wide = layoutRects("split", 1920, 1080, place, 16 / 9, true);
+    expect(wide.camera.x).toBeGreaterThan(wide.screen.x + wide.screen.w);
+    expect(wide.camera.h).toBeCloseTo(wide.screen.h);
+    const tall = layoutRects("split", 1080, 1920, place, 16 / 9, true);
+    expect(tall.camera.y).toBeGreaterThan(tall.screen.y + tall.screen.h);
+  });
+
+  it("shows the screen as a window over the camera in Presenter", () => {
+    const rects = layoutRects("presenter", 1920, 1080, place, 16 / 9, true);
+    expect(rects.back).toBe("camera");
+    expect(rects.floating).toBe("screen");
+    expect(rects.camera).toMatchObject({ x: 0, y: 0, w: 1920, h: 1080 });
+    expect(rects.screen.x + rects.screen.w).toBeCloseTo(1920 - 43);
+  });
+
+  it("falls back when a source is missing", () => {
+    expect(layoutRects("bubble", 1920, 1080, place, null, true)).toMatchObject({ screen: null, floating: null });
+    expect(layoutRects("bubble", 1920, 1080, place, null, true).camera).toMatchObject({ w: 1920, h: 1080 });
+    expect(layoutRects("presenter", 1920, 1080, place, 16 / 9, false)).toMatchObject({ camera: null, floating: null });
+    expect(layoutRects("split", 1920, 1080, place, null, false)).toMatchObject({ screen: null, camera: null });
+  });
+
+  it("maps a dragged position back to a place, snapping to edges and the centre", () => {
+    expect(placeFor(43, 1080 - 43 - 300, 300, 300, 1920, 1080)).toEqual({ x: 0, y: 1 });
+    expect(placeFor((1920 - 300) / 2 + 20, 100, 300, 300, 1920, 1080)).toEqual({ x: 0.5, y: expect.any(Number) });
+    expect(placeFor(-500, -500, 300, 300, 1920, 1080)).toEqual({ x: 0, y: 0 });
+    // A position away from any edge is kept.
+    const { x } = placeFor(600, 400, 300, 300, 1920, 1080);
+    expect(x).toBeCloseTo((600 - 43) / (1920 - 86 - 300), 5);
+  });
+
+  it("clamps stored places and resizing to sensible limits", () => {
+    expect(normalizePlace(null)).toEqual(DEFAULT_PLACE);
+    expect(normalizePlace({ bubble: { x: 3, size: 9 }, overlay: { width: "big" } })).toEqual({
+      bubble: { x: 1, y: 1, size: 0.7 },
+      overlay: DEFAULT_PLACE.overlay,
+    });
+    expect(resizePlace(place, "camera", 100).bubble.size).toBe(0.7);
+    expect(resizePlace(place, "screen", 0.01).overlay.width).toBe(0.2);
   });
 });

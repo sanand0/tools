@@ -151,3 +151,9 @@ Implement this change, take a look, and let me know when you're happy.
 ---
 
 Drop the "Record screen - coming next" for now. On the home page, change the description to just "Record audio and save it locally". No need to mention video. Position-wise, swap its position with Research Me (which is currently second).
+
+---
+
+I would like to use ~/code/tools/record to record videos of my screen as well as my webcam. Use Loom and maybe YouTube's recorder or other tools as a benchmark.
+
+Some of the features I'm thinking of include being able to position my face in a circle at the bottom left of the screen, but I should really be able to move it around anywhere. Another possibility is for the entire screen to capture my webcam, and I overlay the screen sharing at a certain position and be able to move it around and resize it. These are two modes that struck me as possibilities, but you get the idea. Think about the different kinds of video formats that have a webcam and a screen recording together, and allow this tool to enable those. No need to get too complicated or sophisticated. The aim is to easily produce high quality videos. Also think about how I might need to control the recording layout while I'm doing the recording. Certainly pause is something that I am likely to need from another screen. Quite often I will be using two monitors, but there are enough instances where I will have only one monitor. So factor that in.

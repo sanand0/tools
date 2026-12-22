@@ -1,5 +1,15 @@
 // @ts-check
 
+import {
+  STUDIO_ASPECTS,
+  STUDIO_LAYOUTS,
+  attachStudioHandles,
+  createCompositor,
+  normalizePlace,
+  studioCameraMode,
+  studioSize,
+} from "./studio.js";
+
 const DB_NAME = "record-audio";
 const STORE_NAME = "settings";
 const DIRECTORY_KEY = "recordings-directory";
@@ -41,6 +51,12 @@ const MODES = {
     // "detail" tells the encoder to keep text sharp and drop frames instead of resolution.
     contentHint: "detail",
   },
+  // Screen and camera in one video, in layouts you can change while recording (see studio.js).
+  studio: {
+    icon: "person-video3",
+    // Time to switch to the window you're presenting.
+    countdown: 3,
+  },
 };
 
 const CODEC_NAMES = { av01: "AV1", vp9: "VP9", vp8: "VP8", opus: "Opus" };
@@ -76,7 +92,7 @@ export function formatFilename(date = new Date(), { kind = "audio", title = "" }
 
 /** Infers the recording mode from a filename written by formatFilename. @param {string} name */
 export function recordingKind(name) {
-  return name.match(/^\d{4}(?:-\d\d){5}-(camera|screen)(?:-|\.)/)?.[1] ?? "audio";
+  return name.match(/^\d{4}(?:-\d\d){5}-(camera|screen|studio)(?:-|\.)/)?.[1] ?? "audio";
 }
 
 /** @param {(type: string) => boolean} isSupported @param {boolean} video */
@@ -181,6 +197,8 @@ export function aspectLabel(width, height) {
 export const VIDEO_CHOICES = {
   camera: { size: [1 / 4, 1 / 3, 1 / 2, 3 / 4, 1], fps: [5, 10, 15, 30] },
   screen: { size: [360, 540, 720, 1080], fps: [2, 5, 10, 15] },
+  // Studio sizes are the video's short side, so 1080 is 1920×1080 landscape or 1080×1920 vertical.
+  studio: { size: [720, 1080, 1440], fps: [15, 24, 30] },
 };
 
 export const QUALITIES = [
@@ -193,16 +211,23 @@ export const QUALITIES = [
 export const VIDEO_DEFAULTS = {
   camera: { size: 1 / 2, fps: 15, quality: 1 },
   screen: { size: 720, fps: 5, quality: 1 },
+  // Studio is for videos you publish, so it defaults to smooth, sharp 1080p rather than the smallest file.
+  studio: { size: 1080, fps: 30, quality: 1 },
 };
 
 // Medium quality's bits per pixel per frame: the original 48 kbps at 426×240, 15 fps for the camera, and
-// 96 kbps at 1280×720, 5 fps for the screen (which changes little between frames).
-const BITS_PER_PIXEL = { camera: 48_000 / (426 * 240 * 15), screen: 96_000 / (1280 * 720 * 5) };
+// 96 kbps at 1280×720, 5 fps for the screen (which changes little between frames). Studio: 2.5 Mbps at 1080p 30 fps
+// (about a third of YouTube's H.264 upload guidance, since AV1 needs far fewer bits; High doubles it).
+const BITS_PER_PIXEL = {
+  camera: 48_000 / (426 * 240 * 15),
+  screen: 96_000 / (1280 * 720 * 5),
+  studio: 2_500_000 / (1920 * 1080 * 30),
+};
 
 /**
  * Video bitrate for a size, frame rate and quality (index into QUALITIES). Proportional to pixels × frames, so a
  * smaller size or lower frame rate saves space at the same per-pixel quality.
- * @param {"camera"|"screen"} kind @param {number} width @param {number} height @param {number} fps @param {number} quality
+ * @param {"camera"|"screen"|"studio"} kind @param {number} width @param {number} height @param {number} fps @param {number} quality
  */
 export function videoBitrate(kind, width, height, fps, quality) {
   const bits = BITS_PER_PIXEL[kind] * width * height * fps * QUALITIES[quality].factor;
@@ -756,7 +781,7 @@ async function init() {
     const valid = (kind, key, value) =>
       key === "quality" ? QUALITIES[value] !== undefined : VIDEO_CHOICES[kind][key].includes(value);
     return Object.fromEntries(
-      ["camera", "screen"].map((kind) => [
+      ["camera", "screen", "studio"].map((kind) => [
         kind,
         Object.fromEntries(
           Object.entries(VIDEO_DEFAULTS[kind]).map(([key, value]) => [
@@ -767,6 +792,26 @@ async function init() {
       ]),
     );
   })();
+  /** Studio's layout, video shape, and where the bubble and screen window sit, remembered across visits. */
+  const studioState = (() => {
+    let saved = {};
+    try {
+      saved = JSON.parse(loadSetting("record-studio") || "{}");
+    } catch {
+      // Ignore a corrupt setting; the defaults apply.
+    }
+    return {
+      layout: STUDIO_LAYOUTS.some(({ id }) => id === saved.layout) ? saved.layout : "bubble",
+      aspect: STUDIO_ASPECTS[saved.aspect] ? saved.aspect : "16:9",
+      place: normalizePlace(saved.place),
+    };
+  })();
+  const saveStudio = () => saveSetting("record-studio", JSON.stringify(studioState));
+  /** @type {ReturnType<typeof createCompositor>|null} Studio's live composite of screen and camera. */
+  let studio = null;
+  /** Modes that show the shared screen, and modes that use the camera. */
+  const sharesScreen = () => mode === "screen" || mode === "studio";
+  const usesCamera = () => mode === "camera" || mode === "studio";
 
   const idleTitle = () => "Record · " + mode[0].toUpperCase() + mode.slice(1);
 
@@ -778,7 +823,8 @@ async function init() {
 
   /** Shows a stream on the stage, or the placeholder when there's none. @param {MediaStream|null} stream */
   const showVideo = (stream) => {
-    preview.srcObject = stream;
+    // Re-assigning the same stream restarts playback, which flickers.
+    if (preview.srcObject !== stream) preview.srcObject = stream;
     preview.classList.toggle("d-none", !stream);
     stagePlaceholder.classList.toggle("d-none", !!stream);
   };
@@ -796,14 +842,16 @@ async function init() {
   /** Updates the stage placeholder to explain what's (not) on screen. @param {unknown} [error] */
   const renderStageHint = (error) => {
     const camera = mode === "camera";
-    stagePlaceholder.querySelector("i").className = "bi bi-" + (camera ? "camera-video" : "display");
+    stagePlaceholder.querySelector("i").className = "bi bi-" + ({ camera: "camera-video", studio: "person-video3" }[mode] ?? "display");
     stageHint.textContent = camera
       ? (CAMERA_HINTS[cameraState] ??
         "Could not start the camera: " + (error instanceof Error ? error.message : String(error)))
-      : "Choose a screen, window, or tab to preview it here before you record.";
+      : mode === "studio"
+        ? "Choose a screen, window, or tab. Your camera joins it in the layout you pick below."
+        : "Choose a screen, window, or tab to preview it here before you record.";
     stagePlaceholder.dataset.tone = camera && !["off", "starting", "live"].includes(cameraState) ? "warn" : "";
     cameraRetry.classList.toggle("d-none", !camera || ["off", "starting", "live", "blocked", "waiting"].includes(cameraState));
-    shareStart.classList.toggle("d-none", mode !== "screen" || !!screenStream);
+    shareStart.classList.toggle("d-none", !sharesScreen() || !!screenStream);
   };
 
   /** True if a remembered device ID no longer works, so the default device should be used instead. */
@@ -877,9 +925,13 @@ async function init() {
     return width && height ? [width, height] : [426, 240];
   };
 
-  /** The size a recording will be: camera scaled from its native size; screen as a 16:9 screen at the chosen height. */
+  /**
+   * The size a recording will be: camera scaled from its native size; screen as a 16:9 screen at the chosen height;
+   * studio in the chosen shape, with the chosen short side.
+   */
   const recordingSize = (kind) => {
     const { size } = videoSettings[kind];
+    if (kind === "studio") return studioSize(studioState.aspect, size);
     const shared = kind === "screen" && screenStream?.getVideoTracks()[0];
     if (shared) return targetFor("screen", shared).size;
     return kind === "camera" ? scaledSize(nativeCameraSize(), size) : [2 * Math.round((size * 16) / 9 / 2), size];
@@ -954,7 +1006,9 @@ async function init() {
       cameraModes = found;
     }
     renderFormats();
-    const [width, height] = formatSelect.value.split("x").map(Number);
+    // Studio shows the camera large, so it takes the camera's best mode up to 1080p rather than the chosen format.
+    const studioMode = mode === "studio";
+    const [width, height] = (studioMode ? studioCameraMode(cameraModes) : formatSelect.value.split("x").map(Number)) ?? [];
     const video =
       width && height
         ? { width: { exact: width }, height: { exact: height }, frameRate: MODES.camera.frameRate }
@@ -986,7 +1040,7 @@ async function init() {
       });
     const [heldTrack] = held.getVideoTracks();
     const actual = heldTrack.getSettings();
-    if (actual.width && actual.height && formatSelect.value !== actual.width + "x" + actual.height) {
+    if (!studioMode && actual.width && actual.height && formatSelect.value !== actual.width + "x" + actual.height) {
       const value = actual.width + "x" + actual.height;
       let option = [...formatSelect.options].find((item) => item.value === value);
       if (!option) {
@@ -1058,9 +1112,80 @@ async function init() {
    * camera, screen, or mode) is fed into the same pipeline instead, letterboxed if its shape differs.
    */
   const refreshStage = () => {
+    if (mode === "studio") return refreshStudio();
+    // Leaving Studio (only possible between takes) ends its composite.
+    if (studio) stopStudio();
     const track = currentVideoTrack();
     if (phase === "idle" || !stagePipeline) return setStage(track, mode === "screen" ? "screen" : "camera");
     if (track && stagePipeline.source !== track) stagePipeline.setSource(track);
+  };
+
+  const studioSurface = $("#studio-surface");
+  const studioControls = $("#studio-controls");
+  const aspectSelect = $("#aspect-select");
+  const layoutInputs = [...document.querySelectorAll('input[name="studio-layout"]')];
+
+  /**
+   * Shows Studio's composite on the stage, feeding it the current screen and camera. The preview is the recording
+   * itself (not re-encoded like the camera and screen previews): at Studio's bitrates, compression isn't the worry.
+   * Between takes, a new size or frame rate rebuilds the composite; mid-take, sources come and go in the same one.
+   */
+  const refreshStudio = () => {
+    const [width, height] = recordingSize("studio");
+    const { fps } = videoSettings.studio;
+    if (phase === "idle" && studio && (studio.width !== width || studio.height !== height || studio.fps !== fps))
+      stopStudio();
+    if (!studio) {
+      setStage(null, "screen");
+      studio = createCompositor({ width, height, fps, layout: studioState.layout, place: studioState.place });
+      stage.style.setProperty("--aspect", (width / height).toFixed(4));
+    }
+    const screen = screenStream?.getVideoTracks()[0] ?? null;
+    // A share started in Screen mode runs at 15 fps; Studio wants smooth pointer movement.
+    if (screen && (screen.getSettings().frameRate ?? fps) < fps)
+      screen.applyConstraints({ frameRate: { ideal: fps, max: fps } }).catch(() => {});
+    studio.setSource("screen", screen);
+    studio.setSource("camera", cameraStream?.getVideoTracks()[0] ?? null);
+    const empty = !screen && !cameraStream;
+    showVideo(empty ? null : studio.stream);
+    studioSurface.hidden = empty;
+    studioHandles.render();
+  };
+
+  const stopStudio = () => {
+    studio?.stop();
+    studio = null;
+    studioSurface.hidden = true;
+  };
+
+  const studioHandles = attachStudioHandles({
+    surface: studioSurface,
+    box: $("#studio-box"),
+    frameSize: () => (studio ? [studio.width, studio.height] : recordingSize("studio")),
+    getRects: () => studio?.targets() ?? null,
+    getPlace: () => studioState.place,
+    onPlace: (place, done) => {
+      studioState.place = place;
+      studio?.setPlace(place);
+      if (done) saveStudio();
+    },
+  });
+
+  /** Switches Studio's layout, now or mid-take. @param {string} id */
+  const setStudioLayout = (id) => {
+    if (!STUDIO_LAYOUTS.some((layout) => layout.id === id)) return;
+    studioState.layout = id;
+    saveStudio();
+    studio?.setLayout(id);
+    layoutInputs.forEach((input) => (input.checked = input.value === id));
+    studioHandles.render();
+    updateFloating();
+  };
+
+  /** Steps through the layouts, e.g. from the next/previous-track media keys. @param {number} step */
+  const cycleLayout = (step) => {
+    const index = STUDIO_LAYOUTS.findIndex(({ id }) => id === studioState.layout);
+    setStudioLayout(STUDIO_LAYOUTS[(index + step + STUDIO_LAYOUTS.length) % STUDIO_LAYOUTS.length].id);
   };
 
   const trackIsAudible = (track) => track?.readyState === "live" && track.enabled && !track.muted;
@@ -1083,7 +1208,7 @@ async function init() {
 
   /** Follow actual tracks, including changes that the native tab switcher makes without a new picker call. */
   const connectScreenAudio = () => {
-    const track = mode === "screen" ? screenStream?.getAudioTracks().find((item) => item.readyState === "live") : null;
+    const track = sharesScreen() ? screenStream?.getAudioTracks().find((item) => item.readyState === "live") : null;
     if ((track ?? null) === sharedTrack) return;
     screenAudioSource?.disconnect();
     shareTrackEvents?.abort();
@@ -1118,9 +1243,11 @@ async function init() {
 
   /** Shows the screen picker and makes the choice the screen source, replacing any earlier share. */
   const shareScreen = async () => {
+    // Studio records at up to 30 fps, so a moving pointer looks smooth; Screen mode records at most 15.
+    const rate = mode === "studio" ? videoSettings.studio.fps : 15;
     const stream = await navigator.mediaDevices.getDisplayMedia({
       // Full resolution: the pipeline scales to the chosen size, so the size can change without sharing again.
-      video: { frameRate: { ideal: 15, max: 15 } },
+      video: { frameRate: { ideal: rate, max: rate } },
       audio: true,
       systemAudio: "include",
       windowAudio: "window",
@@ -1148,14 +1275,14 @@ async function init() {
     screenStream = null;
     connectScreenAudio();
     renderShare();
-    if (mode === "screen") refreshStage();
+    if (sharesScreen()) refreshStage();
   };
 
   /** The browser's "Stop sharing" bar: ends a take that's showing the screen, as it always has. */
   const onScreenEnded = (stream) => {
     if (stream !== screenStream) return;
-    if (mode === "screen" && phase === "countdown") cancelCountdown?.();
-    else if (mode === "screen" && phase === "recording") stopRecording();
+    if (sharesScreen() && phase === "countdown") cancelCountdown?.();
+    else if (sharesScreen() && phase === "recording") stopRecording();
     stopScreenShare();
   };
 
@@ -1173,7 +1300,8 @@ async function init() {
       cameraStream = stream;
       if (state === "live") populateDevices().catch((error) => console.warn("Could not list devices", error));
       // Mid-take, a camera that's restarting leaves the recording on its last frame until it's back.
-      if (mode === "camera" && (stream || phase === "idle")) refreshStage();
+      // In Studio, a camera that drops out leaves the layout (screen only) until it's back.
+      if (mode === "studio" || (mode === "camera" && (stream || phase === "idle"))) refreshStage();
       renderStageHint(error);
       cameraRecovery(state);
     },
@@ -1289,7 +1417,7 @@ async function init() {
     retry.addEventListener("click", () => preview.restart());
     return (state) => {
       row.hidden =
-        (kind === "camera" && mode !== "camera") ||
+        (kind === "camera" && !usesCamera()) ||
         !["blocked", "waiting", ...(kind === "microphone" ? ["busy", "missing", "error"] : [])].includes(state);
       if (row.hidden) return;
       const permission = state === "blocked" || state === "waiting";
@@ -1308,7 +1436,7 @@ async function init() {
   const syncPreview = () => {
     const active = document.visibilityState === "visible" || phase !== "idle";
     micPreview.set(active);
-    cameraPreview.set(mode === "camera" && active);
+    cameraPreview.set(usesCamera() && active);
   };
 
   /** Asks for confirmation in an in-page dialog. Resolves true only if the user picks the confirm button. */
@@ -1322,19 +1450,24 @@ async function init() {
     });
 
   const setMode = (value) => {
+    const previous = mode;
     mode = MODES[value] ? value : "audio";
     modeInputs.forEach((input) => (input.checked = input.value === mode));
     device.dataset.mode = mode;
-    cameraSelectColumn.hidden = mode !== "camera";
+    cameraSelectColumn.hidden = !usesCamera();
     formatSelectColumn.hidden = mode !== "camera";
     videoSettingsRow.hidden = mode === "audio";
+    studioControls.hidden = mode !== "studio";
     renderVideoSettings();
-    shareControls.hidden = mode !== "screen";
+    shareControls.hidden = !sharesScreen();
     if (phase === "idle") document.title = idleTitle();
     window.history.replaceState(null, "", "#?mode=" + mode);
-    // Leaving screen mode while idle ends the share, so the browser's "sharing" bar doesn't linger.
-    if (mode !== "screen" && phase === "idle") stopScreenShare();
+    // Leaving the screen modes while idle ends the share, so the browser's "sharing" bar doesn't linger.
+    if (!sharesScreen() && phase === "idle") stopScreenShare();
     syncPreview();
+    // Camera mode holds the camera at the chosen format, Studio at its best mode: switching reopens it.
+    if (previous !== mode && [previous, mode].every((item) => item === "camera" || item === "studio"))
+      cameraPreview.restart();
     cameraRecovery(cameraState);
     connectScreenAudio();
     renderAudioInputs();
@@ -1508,7 +1641,7 @@ async function init() {
   /** Keep the controls truthful even when an attached track is temporarily muted. */
   const renderAudioInputs = () => {
     const micTrack = micStream?.getAudioTracks()[0];
-    const share = mode === "screen";
+    const share = sharesScreen();
     const surface = screenStream?.getVideoTracks()[0]?.getSettings().displaySurface;
     // Older pickers can return system audio with window video. Avoid inferring the audio scope from video alone.
     const sharedLabel = surface === "browser" ? "Tab audio" : "Shared audio";
@@ -1576,6 +1709,8 @@ async function init() {
       return;
     }
     updateMeters(now);
+    // The bubble's outline follows the composite once the screen's shape is known.
+    if (studio) studioHandles.render();
     if (recorder) {
       const time = formatDuration(elapsedMs(now));
       timer.textContent = time;
@@ -1649,19 +1784,28 @@ async function init() {
     recordButton.title = title;
     recordButton.disabled = (pendingSave && !pendingSave.downloadStarted) || !["idle", "recording", "countdown"].includes(phase);
     pauseButton.hidden = phase !== "recording";
-    floatButton.hidden = phase !== "recording" || !window.documentPictureInPicture;
+    // Open the floating controls before recording, so you needn't come back to this tab to reach them.
+    floatButton.hidden = !["idle", "recording"].includes(phase) || !window.documentPictureInPicture;
     updateFloating();
     // Says plainly whether the meter is showing a take or just the mic.
     updateMeterNote();
     // Size, frame rate, quality and mic mode set up the encoder, so they're fixed for a take. Sources aren't:
     // the mic, camera, format, shared screen, and camera ↔ screen can change while recording or paused.
-    for (const control of [folderButton, micModeSelect, sizeRange, fpsRange, qualityRange])
+    // Studio's layout isn't: that's the point of it.
+    for (const control of [folderButton, micModeSelect, sizeRange, fpsRange, qualityRange, aspectSelect])
       control.disabled = phase !== "idle";
     const changeable = phase === "idle" || phase === "recording";
     for (const control of [micSelect, cameraSelect, formatSelect, shareButton]) control.disabled = !changeable;
     const videoTake = takeKind !== "audio";
+    // Mid-take, camera and screen takes can swap sources. Studio has its own composite, so it can't swap with them.
     for (const input of modeInputs)
-      input.disabled = phase === "idle" ? false : phase !== "recording" || !videoTake || input.value === "audio";
+      input.disabled =
+        phase === "idle"
+          ? false
+          : phase !== "recording" ||
+            !videoTake ||
+            input.value === "audio" ||
+            (input.value === "studio") !== (takeKind === "studio");
     syncPreview();
     renderShare();
     if (phase === "idle") refreshStage();
@@ -1669,17 +1813,23 @@ async function init() {
 
   const updateFloating = (now = performance.now()) => {
     if (!floating) return;
-    const { status, controls, pause, recovery, download } = floating;
+    const { status, controls, record, pause, stop, layouts, recovery, download } = floating;
     const paused = recorder?.state === "paused";
     const recording = phase === "recording";
     const waiting = !saveFallback.classList.contains("d-none");
     const text = recording
       ? (paused ? "Paused" : "Recording") + " · " + formatDuration(elapsedMs(now))
-      : waiting ? "Take ready to save" : phase === "saving" || pendingSave ? "Saving…"
+      : phase === "countdown" ? "Starting in " + countdown.textContent + "…"
+        : waiting ? "Take ready to save" : phase === "saving" || pendingSave ? "Saving…"
         : recordingStatus.textContent.startsWith("Saved ") ? "Saved" : "Ready";
     if (status.textContent !== text) status.textContent = text;
     if (pause.textContent !== (paused ? "Resume" : "Pause")) pause.textContent = paused ? "Resume" : "Pause";
-    controls.hidden = !recording;
+    controls.hidden = !recording && phase !== "idle";
+    record.hidden = recording;
+    record.disabled = recordButton.disabled;
+    pause.hidden = stop.hidden = !recording;
+    layouts.hidden = mode !== "studio";
+    for (const button of layouts.children) button.setAttribute("aria-pressed", String(button.dataset.layout === studioState.layout));
     recovery.hidden = !waiting;
     if (waiting && download.href !== downloadFallback.href) {
       download.href = downloadFallback.href;
@@ -1689,7 +1839,8 @@ async function init() {
 
   const openFloating = async () => {
     if (floating) return;
-    const win = await window.documentPictureInPicture.requestWindow({ width: 280, height: 170 });
+    // Room for Studio's layout buttons when they're shown.
+    const win = await window.documentPictureInPicture.requestWindow({ width: 300, height: mode === "studio" ? 220 : 170 });
     const doc = win.document;
     doc.title = "Record controls";
     doc.documentElement.dataset.bsTheme = document.documentElement.dataset.bsTheme || "light";
@@ -1702,6 +1853,7 @@ async function init() {
     const el = (selector) => doc.querySelector(selector);
     const controller = {
       status: el("output"), controls: el(".float-controls"), pause: el("#float-pause"),
+      record: el("#float-record"), stop: el("#float-stop"), layouts: el(".float-layouts"),
       recovery: el(".float-save"), download: el("#float-download"),
       mic: el("#float-mic"), share: el("#float-share"),
       micLabel: el("#float-mic-label"), shareLabel: el("#float-share-label"), sharedRow: el("#float-shared-row"),
@@ -1710,6 +1862,23 @@ async function init() {
     controller.pause.addEventListener("click", togglePause);
     // A real PiP click propagates activation to the opener. Don't call window.focus() first: it consumes it.
     el("#float-stop").addEventListener("click", stopRecording);
+    controller.record.addEventListener("click", startRecording);
+    controller.layouts.replaceChildren(
+      ...STUDIO_LAYOUTS.map(({ id, label, title }, index) => {
+        const button = Object.assign(doc.createElement("button"), { type: "button", textContent: label, title: `${title} (${index + 1})` });
+        button.dataset.layout = id;
+        return button;
+      }),
+    );
+    controller.layouts.addEventListener("click", (event) => {
+      const button = /** @type {HTMLElement} */ (event.target).closest("button");
+      if (button) setStudioLayout(button.dataset.layout);
+    });
+    // Number keys switch layouts here too, when this window has focus.
+    doc.addEventListener("keydown", (event) => {
+      const layout = STUDIO_LAYOUTS[Number(event.key) - 1];
+      if (layout && mode === "studio") setStudioLayout(layout.id);
+    });
     el("#float-save").addEventListener("click", retrySave);
     controller.download.addEventListener("click", finishDownload);
     win.addEventListener("pagehide", () => {
@@ -1793,17 +1962,18 @@ async function init() {
    * These two tracks stay the same for the whole take, which is what lets sources change mid-way.
    */
   const captureStream = async () => {
-    if (mode === "screen" && !screenStream) {
+    if (sharesScreen() && !screenStream) {
       recordingStatus.textContent = "Choose a screen, window, or tab in the browser's sharing dialog…";
       await shareScreen();
     }
-    if (mode === "camera") {
+    if (usesCamera()) {
       // If the camera is (re)starting, e.g. after a format change, wait for it.
       await waitForPreview(cameraPreview);
-      if (!cameraStream) throw unavailable(cameraState, "camera");
+      // Studio can record the screen alone if the camera won't start; it joins the layout when it does.
+      if (!cameraStream && mode === "camera") throw unavailable(cameraState, "camera");
     }
     await waitForPreview(micPreview);
-    if (!micStream && mode !== "screen") throw unavailable(micState, "microphone");
+    if (!micStream && !sharesScreen()) throw unavailable(micState, "microphone");
     ensureAudioContext();
     await audioContext.resume();
 
@@ -1819,6 +1989,10 @@ async function init() {
     updateMixGains();
     const [audioTrack] = recordMix.stream.getAudioTracks();
     if (mode === "audio") return new MediaStream([audioTrack]);
+    if (mode === "studio") {
+      refreshStudio();
+      return new MediaStream([studio.output, audioTrack]);
+    }
 
     const source = currentVideoTrack();
     if (!source || source.readyState !== "live") throw new DOMException("The video source ended.", "AbortError");
@@ -1861,9 +2035,9 @@ async function init() {
     syncUi();
     saveFallback.classList.add("d-none");
     takeKind = mode;
-    const waiting = micState !== "live" || (mode === "camera" && cameraState !== "live");
+    const waiting = micState !== "live" || (usesCamera() && cameraState !== "live");
     recordingStatus.textContent = waiting
-      ? "Starting… Allow " + (mode === "camera" ? "camera and microphone" : "microphone") + " access if asked."
+      ? "Starting… Allow " + (usesCamera() ? "camera and microphone" : "microphone") + " access if asked."
       : "Starting…";
     // Load this now so that stopping (when the folder prompt needs the user's fresh click) is quick.
     durationFixer ??= import("https://cdn.jsdelivr.net/npm/@fix-webm-duration/fix@1.0.1/+esm").catch((error) => {
@@ -1902,11 +2076,12 @@ async function init() {
 
       const video = takeKind !== "audio";
       const audioBitrate = MIC_MODES[micMode].bitrate;
-      // The size and frame rate the pipeline delivers, and the bitrate its preview encodes at.
-      const size = stagePipeline
-        ? { width: stagePipeline.width, height: stagePipeline.height }
+      // The size and frame rate the pipeline (or Studio's composite) delivers, and the bitrate its preview encodes at.
+      const pipeline = mode === "studio" ? studio : stagePipeline;
+      const size = pipeline
+        ? { width: pipeline.width, height: pipeline.height }
         : (stream.getVideoTracks()[0]?.getSettings() ?? {});
-      const fps = video ? (stagePipeline?.fps ?? videoSettings[mode].fps) : 0;
+      const fps = video ? (pipeline?.fps ?? videoSettings[mode].fps) : 0;
       const bitrate = video
         ? videoBitrate(mode, size.width || 426, size.height || 240, fps, videoSettings[mode].quality)
         : 0;
@@ -1927,6 +2102,7 @@ async function init() {
 
       phase = "recording";
       syncUi();
+      setMediaKeys(true);
       const kbps = (audioBitrate + bitrate) / 1000;
       const dimensions = video && size.width ? ` · ${size.width}×${size.height} · ${fps} fps` : "";
       statusLabel = "Recording · " + codecLabel(mimeType) + dimensions + " · ≤" + kbps + " kbps";
@@ -1942,7 +2118,7 @@ async function init() {
       if (error instanceof DOMException && error.name === "AbortError") resetRecorderUi("Cancelled.");
       else if (error instanceof DOMException && ["NotAllowedError", "TimeoutError"].includes(error.name))
         resetRecorderUi(
-          mode === "screen" ? "Screen sharing cancelled." : "Check the camera or microphone access controls below.",
+          sharesScreen() ? "Screen sharing cancelled." : "Check the camera or microphone access controls below.",
         );
       else if (mediaErrorKind(error) === "busy") {
         resetRecorderUi("A recording device could not start. It may be in use by another app.");
@@ -1968,9 +2144,62 @@ async function init() {
       pauseButtonText.textContent = "Pause";
       pauseIcon.className = "bi bi-pause-fill";
     }
+    // The play/pause key sends "play" while paused and "pause" while recording, so tell the browser which it is.
+    if (navigator.mediaSession) navigator.mediaSession.playbackState = recorder.state === "paused" ? "paused" : "playing";
     syncUi();
     lastAudibleAt = performance.now();
     updateStatus();
+  };
+
+  /** A 10-second silent WAV, looped while recording. See setMediaKeys. */
+  const silentAudioUrl = () => {
+    const rate = 8000;
+    const samples = rate * 10;
+    const view = new DataView(new ArrayBuffer(44 + samples));
+    const text = (offset, value) => [...value].forEach((char, i) => view.setUint8(offset + i, char.charCodeAt(0)));
+    text(0, "RIFF");
+    view.setUint32(4, 36 + samples, true);
+    text(8, "WAVEfmt ");
+    // PCM, mono, 8 kHz, 8-bit (whose silence is 128).
+    [[16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate, 4], [32, 1, 2], [34, 8, 2]].forEach(([offset, value, bytes]) =>
+      bytes === 4 ? view.setUint32(offset, value, true) : view.setUint16(offset, value, true),
+    );
+    text(36, "data");
+    view.setUint32(40, samples, true);
+    new Uint8Array(view.buffer, 44).fill(128);
+    return URL.createObjectURL(new Blob([view.buffer], { type: "audio/wav" }));
+  };
+  /** @type {HTMLAudioElement|null} */
+  let mediaKeysAudio = null;
+
+  /**
+   * Lets the keyboard's play/pause key pause and resume a take from any app, without this tab in front or on screen,
+   * and next/previous track step through Studio layouts. Headset buttons and the system's media controls do the same.
+   * Browsers route media keys only to a page that's playing media, so a silent clip loops during the take.
+   * @param {boolean} on
+   */
+  const setMediaKeys = (on) => {
+    const session = navigator.mediaSession;
+    if (!session) return;
+    const handlers = {
+      play: () => recorder?.state === "paused" && togglePause(),
+      pause: () => recorder?.state === "recording" && togglePause(),
+      nexttrack: () => takeKind === "studio" && cycleLayout(1),
+      previoustrack: () => takeKind === "studio" && cycleLayout(-1),
+    };
+    for (const [action, handler] of Object.entries(handlers)) {
+      try {
+        session.setActionHandler(/** @type {MediaSessionAction} */ (action), on ? handler : null);
+      } catch {
+        // The browser doesn't support this action. The others still work.
+      }
+    }
+    if (on) {
+      mediaKeysAudio ??= Object.assign(new Audio(silentAudioUrl()), { loop: true });
+      mediaKeysAudio.play().catch((error) => console.warn("Media keys unavailable", error));
+      session.metadata = new MediaMetadata({ title: "Recording", artist: "Record · play/pause key pauses" });
+    } else mediaKeysAudio?.pause();
+    session.playbackState = on ? "playing" : "none";
   };
 
   /** Stops the recorder and resolves once the final chunk has arrived. */
@@ -2001,6 +2230,7 @@ async function init() {
     // Ask for the folder first, while this click or key press still lets the browser show a prompt.
     const directory = writableDirectory();
     directory.catch(() => {});
+    setMediaKeys(false);
     phase = "saving";
     syncUi();
     recordingStatus.textContent = "Saving…";
@@ -2247,6 +2477,13 @@ async function init() {
       setMode(input.value);
     }),
   );
+  layoutInputs.forEach((input) => input.addEventListener("change", () => setStudioLayout(input.value)));
+  aspectSelect.addEventListener("change", () => {
+    studioState.aspect = aspectSelect.value;
+    saveStudio();
+    renderVideoSettings();
+    refreshStage();
+  });
   shareStart.addEventListener("click", shareScreenFromClick);
   shareButton.addEventListener("click", shareScreenFromClick);
   shareStop.addEventListener("click", stopScreenShare);
@@ -2331,7 +2568,7 @@ async function init() {
     else if (key === "escape" && phase === "countdown") {
       event.preventDefault();
       cancelCountdown?.();
-    }
+    } else if (mode === "studio" && STUDIO_LAYOUTS[Number(key) - 1]) setStudioLayout(STUDIO_LAYOUTS[Number(key) - 1].id);
   });
 
   window.addEventListener("beforeunload", (event) => {
@@ -2359,6 +2596,8 @@ async function init() {
   }
 
   renderMicModes([micMode]);
+  setStudioLayout(studioState.layout);
+  aspectSelect.value = studioState.aspect;
   setMode(new URLSearchParams(location.hash.replace(/^#\??/, "")).get("mode") ?? "audio");
   syncUi();
   new ResizeObserver(drawWaveform).observe(canvas);

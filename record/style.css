@@ -215,7 +215,8 @@ kbd {
 }
 
 [data-mode="camera"] .lcd,
-[data-mode="screen"] .lcd {
+[data-mode="screen"] .lcd,
+[data-mode="studio"] .lcd {
   row-gap: 0.4rem;
   grid-template-areas:
     "top top"
@@ -435,7 +436,8 @@ kbd {
 }
 
 [data-mode="camera"] .lcd-stage,
-[data-mode="screen"] .lcd-stage {
+[data-mode="screen"] .lcd-stage,
+[data-mode="studio"] .lcd-stage {
   display: block;
 }
 
@@ -451,7 +453,8 @@ kbd {
 }
 
 [data-mode="camera"] .meter,
-[data-mode="screen"] .meter {
+[data-mode="screen"] .meter,
+[data-mode="studio"] .meter {
   height: 2.6rem;
   margin: 0;
 }
@@ -540,12 +543,14 @@ kbd {
 }
 
 [data-mode="camera"] .stage-placeholder:not(.d-none),
-[data-mode="screen"] .stage-placeholder:not(.d-none) {
+[data-mode="screen"] .stage-placeholder:not(.d-none),
+[data-mode="studio"] .stage-placeholder:not(.d-none) {
   display: flex;
 }
 
 [data-mode="camera"] .scale,
-[data-mode="screen"] .scale {
+[data-mode="screen"] .scale,
+[data-mode="studio"] .scale {
   display: none;
 }
 
@@ -1280,4 +1285,110 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ---------- Studio: screen and camera in one video ---------- */
+
+/* A bigger stage: you arrange the layout on it, often from a second monitor. */
+[data-mode="studio"] .lcd-stage {
+  width: min(100%, calc(min(36rem, 62vh) * var(--aspect)));
+}
+
+.studio-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-top: 1rem;
+}
+
+.studio-controls[hidden] {
+  display: none;
+}
+
+.layout-keys {
+  flex-wrap: wrap;
+}
+
+.layout-keys kbd {
+  padding: 0 0.3rem;
+  border: 1px solid currentColor;
+  border-radius: 0.25rem;
+  background: none;
+  color: inherit;
+  font-size: 0.65rem;
+  opacity: 0.6;
+}
+
+.studio-aspect {
+  flex: 0 1 12rem;
+}
+
+/* Covers the preview to catch drags. Only the floating layer's box reacts; elsewhere is plain preview. */
+.studio-surface {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.studio-surface[hidden],
+.studio-box[hidden] {
+  display: none;
+}
+
+.studio-box {
+  position: absolute;
+  border: 2px dashed rgb(255 255 255 / 0.55);
+  cursor: grab;
+  opacity: 0.35;
+  transition: opacity 150ms;
+}
+
+.studio-surface:hover .studio-box,
+.studio-surface[data-dragging] .studio-box {
+  opacity: 1;
+}
+
+.studio-surface[data-dragging] .studio-box {
+  cursor: grabbing;
+}
+
+/* Resize grip on the bottom-right corner (for the bubble, where the circle meets its bounding box's corner). */
+.studio-grip {
+  position: absolute;
+  right: -0.45rem;
+  bottom: -0.45rem;
+  width: 1.1rem;
+  height: 1.1rem;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: nwse-resize;
+}
+
+.studio-box[data-layer="camera"] .studio-grip {
+  right: 9%;
+  bottom: 9%;
+}
+
+.float-layouts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.55rem;
+}
+
+.float-layouts button {
+  padding: 0.1rem 0.45rem;
+  font-size: 0.8rem;
+}
+
+.float-layouts button[aria-pressed="true"] {
+  font-weight: 700;
+  outline: 2px solid currentColor;
+}
+
+.floating-recorder .float-controls [hidden],
+.float-layouts[hidden] {
+  display: none;
 }

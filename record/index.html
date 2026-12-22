@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Record</title>
-  <meta name="description" content="Record audio, camera, or screen with live audio meters and save it locally." />
+  <meta name="description" content="Record audio, camera, screen, or screen and camera together, with live audio meters, and save it locally." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2212%22%20fill%3D%22%23dc3545%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2215%22%20fill%3D%22white%22%2F%3E%3C%2Fsvg%3E" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous" />
   <link rel="stylesheet" href="../common/theme.css" />
@@ -41,6 +41,12 @@
 
           <div class="lcd-stage">
             <video id="preview" muted playsinline autoplay class="d-none"></video>
+            <!-- Studio: drag the bubble or screen window here; its corner grip (or the mouse wheel) resizes it. -->
+            <div id="studio-surface" class="studio-surface" hidden>
+              <div id="studio-box" class="studio-box" title="Drag to move. Drag the corner or scroll to resize." hidden>
+                <span class="studio-grip" aria-hidden="true"></span>
+              </div>
+            </div>
             <div id="stage-placeholder" class="stage-placeholder">
               <i class="bi bi-camera-video"></i>
               <span id="stage-hint"></span>
@@ -72,6 +78,8 @@
             <label class="mode-key" for="mode-camera" title="Record your webcam and microphone"><i class="bi bi-camera-video-fill"></i><span>Camera</span></label>
             <input type="radio" class="btn-check" name="mode" id="mode-screen" value="screen" autocomplete="off" />
             <label class="mode-key" for="mode-screen" title="Record a screen, window, or tab"><i class="bi bi-display"></i><span>Screen</span></label>
+            <input type="radio" class="btn-check" name="mode" id="mode-studio" value="studio" autocomplete="off" />
+            <label class="mode-key" for="mode-studio" title="Record your screen and webcam together, in layouts you can change while recording"><i class="bi bi-person-video3"></i><span>Studio</span></label>
           </div>
 
           <div id="estimate" class="estimate">
@@ -92,6 +100,30 @@
               <span class="legend"><span>Record</span> <kbd>R</kbd></span>
             </button>
           </div>
+        </div>
+
+        <div id="studio-controls" class="studio-controls" hidden>
+          <div class="mode-keys layout-keys" role="radiogroup" aria-label="Layout">
+            <input type="radio" class="btn-check" name="studio-layout" id="layout-bubble" value="bubble" autocomplete="off" />
+            <label class="mode-key" for="layout-bubble" title="Your screen, with your face in a circle you can drag anywhere (1)"><i class="bi bi-person-circle"></i><span>Bubble</span><kbd>1</kbd></label>
+            <input type="radio" class="btn-check" name="studio-layout" id="layout-split" value="split" autocomplete="off" />
+            <label class="mode-key" for="layout-split" title="Screen and camera side by side, stacked in a tall video (2)"><i class="bi bi-layout-split"></i><span>Split</span><kbd>2</kbd></label>
+            <input type="radio" class="btn-check" name="studio-layout" id="layout-presenter" value="presenter" autocomplete="off" />
+            <label class="mode-key" for="layout-presenter" title="Your camera fills the video, with your screen in a window you can drag and resize (3)"><i class="bi bi-person-video3"></i><span>Presenter</span><kbd>3</kbd></label>
+            <input type="radio" class="btn-check" name="studio-layout" id="layout-screen" value="screen" autocomplete="off" />
+            <label class="mode-key" for="layout-screen" title="Screen only (4)"><i class="bi bi-display"></i><span>Screen</span><kbd>4</kbd></label>
+            <input type="radio" class="btn-check" name="studio-layout" id="layout-camera" value="camera" autocomplete="off" />
+            <label class="mode-key" for="layout-camera" title="Camera only (5)"><i class="bi bi-person-square"></i><span>Camera</span><kbd>5</kbd></label>
+          </div>
+          <label class="device-select studio-aspect">
+            <i class="bi bi-aspect-ratio" title="Video shape"></i>
+            <span class="visually-hidden">Video shape</span>
+            <select id="aspect-select">
+              <option value="16:9">16:9 · Landscape</option>
+              <option value="9:16">9:16 · Vertical</option>
+              <option value="1:1">1:1 · Square</option>
+            </select>
+          </label>
         </div>
 
         <div id="mic-recovery" class="alert alert-warning media-recovery" hidden>
@@ -203,9 +235,11 @@
     <div class="float-audio"><span id="float-mic-label">Mic</span><meter id="float-mic" min="-60" max="0" value="-60" aria-labelledby="float-mic-label"></meter></div>
     <div id="float-shared-row" class="float-audio" hidden><span id="float-share-label">Shared audio</span><meter id="float-share" min="-60" max="0" value="-60" aria-labelledby="float-share-label"></meter></div>
     <div class="float-controls">
+      <button id="float-record" type="button">Record</button>
       <button id="float-pause" type="button">Pause</button>
       <button id="float-stop" type="button">Stop &amp; save</button>
     </div>
+    <div class="float-layouts" role="group" aria-label="Layout" hidden></div>
     <div class="float-save" hidden>
       <button id="float-save" type="button">Save to folder…</button>
       <a id="float-download" download>Download</a>

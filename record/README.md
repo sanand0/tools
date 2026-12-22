@@ -1,14 +1,39 @@
 # Record
 
-Record audio, camera, or screen with live audio meters and save it locally.
+Record audio, camera, screen, or screen and camera together, with live audio meters, and save it locally.
 
 ## Modes
 
 - **Audio**: microphone only, WebM/Opus.
 - **Camera**: webcam, in a native format you pick, scaled down to the size you pick.
 - **Screen**: use **Choose what to share** to check the picture and audio first, or press Record to open the picker. Enable audio in the picker if you want it. The two meters below the preview show which inputs are on, muted, or off, and whether each has a signal. Screen recording can start with either input or with neither. Clicking the browser's **Stop sharing** ends the take and saves it if the folder is already writable.
+- **Studio**: your screen and webcam in one video, in layouts you can change while recording. See [Studio](#studio).
 
-Screen mode gives a 3-second countdown so you can switch windows; camera starts at once, since the preview is already live.
+Screen and Studio modes give a 3-second countdown so you can switch windows; camera starts at once, since the preview is already live.
+
+## Studio
+
+Studio is for videos you publish, so it defaults to 1080p at 30 fps (about 19 MB a minute) rather than the smallest file.
+
+- **Layouts**, switchable while recording with <kbd>1</kbd>–<kbd>5</kbd>, the buttons under the record key, or the floating controls. Changes glide over a third of a second rather than jump.
+  1. **Bubble**: your screen, with your face in a circle. Default bottom-left (like Loom).
+  2. **Split**: screen and camera side by side; stacked, screen on top, in a vertical video.
+  3. **Presenter**: your camera fills the video and your screen floats in a window (Tella's "TV presenter").
+  4. **Screen** only.
+  5. **Camera** only.
+- **Move and resize** the bubble or the screen window by dragging it on the preview. Drag its corner dot, or scroll over it, to resize. It snaps to the edges and centre, and stays in its corner when you resize it or change the shape. Where you leave it is remembered.
+- **Shape**: 16:9 for YouTube and Loom-style videos, 9:16 for Shorts and Reels, 1:1 for feeds.
+- **Size**: 720, 1080 or 1440 on the short side; 15, 24 or 30 fps. The camera opens at its best mode up to 1080p.
+- If the camera drops out, the take continues with the screen alone, and the camera rejoins when it's back. If you stop sharing, the take stops and saves, as in Screen mode.
+- The preview is the recording itself, not a re-encoded copy: at these bitrates, compression isn't the worry.
+
+### Controlling a take from anywhere
+
+- **Two monitors**: share one, and keep this tab on the other. Drag the bubble and switch layouts on the preview while you talk.
+- **One monitor**: anything on the shared screen is recorded, so control the take without it:
+  - **Media keys**: the keyboard's play/pause key pauses and resumes; next and previous track step through layouts. They work from any app while recording, as do headset buttons and the system's media controls. (A silent clip plays during the take, since browsers only send media keys to a page playing media.)
+  - **Share a window, not the screen**: then this tab and the floating controls stay out of the picture.
+  - **Floating controls** (the button beside Record) stay on top of other windows, with Record, Pause, Stop and the layouts. Open them before you start, so you needn't come back to this tab. They're recorded if they're on the screen you share.
 
 ## Size and quality
 
