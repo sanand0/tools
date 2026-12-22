@@ -48,4 +48,8 @@ Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and
 I forgot: add controls to go to the home screen, and perhaps other useful gestures like back, etc.
 Then test, and continue.
 
+---
+
+Test out the tab at https://tools.s-anand.net/phonetab/ - it doesn't seem to be connecting.
+
 <!-- agy --conversation=1b167213-42ec-4f72-b4dc-7d77eb4560a3 -->
