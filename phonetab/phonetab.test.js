@@ -115,6 +115,21 @@ describe("webusb phone mirror", () => {
     expect(res.raw).toContain("Could not open video stream");
   });
 
+  it("classifies busy and transient USB errors for automatic retry", () => {
+    expect(helpers.isBusyError(new Error("The device is already in used by another program"))).toBe(true);
+    expect(helpers.isBusyError(Object.assign(new Error("busy"), { name: "DeviceBusyError" }))).toBe(true);
+    expect(helpers.isBusyError(new Error("Unable to claim interface"))).toBe(true);
+    expect(helpers.isBusyError(new Error("No device selected"))).toBe(false);
+
+    expect(helpers.isTransientUsbError(new Error("Connection closed unexpectedly"))).toBe(true);
+    expect(helpers.isTransientUsbError(new Error("A transfer error has occurred."))).toBe(true);
+    expect(helpers.isTransientUsbError(Object.assign(new Error("reset"), { name: "NetworkError" }))).toBe(true);
+    expect(helpers.isTransientUsbError(new Error("Authentication rejected"))).toBe(false);
+
+    const closed = helpers.diagnoseError(new Error("Connection closed unexpectedly"));
+    expect(closed.title).toMatch(/disconnected/i);
+  });
+
   it("decodes interleaved 16-bit LE stereo PCM and preserves partial carry bytes", () => {
     // 2 frames (8 bytes) + 2 leftover carry bytes
     const buf = new ArrayBuffer(10);

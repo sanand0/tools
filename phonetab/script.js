@@ -9,6 +9,94 @@ const SCRCPY_SERVER_URL = "https://unpkg.com/@tapflowio/android-agent@0.36.0/bin
 const SCRCPY_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar";
 const AUDIO_SAMPLE_RATE = 48000;
 const AUDIO_CHANNELS = 2;
+const USB_LOCK_NAME = "phonetab-usb";
+const USB_CHANNEL_NAME = "phonetab-usb";
+const STUCK_AUTH_TIMEOUT_MS = 2500;
+const USER_AUTH_TIMEOUT_MS = 25_000;
+const REENUM_WAIT_MS = 4500;
+const MAX_CONNECT_ATTEMPTS = 7;
+const BUSY_BACKOFF_MS = [300, 500, 800, 1200, 1600, 2000];
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Race a cleanup promise against a short timeout so disconnect() never hangs.
+ * @param {Promise<unknown> | undefined} promise
+ * @param {number} [ms]
+ */
+function settleWithin(promise, ms = 800) {
+  if (!promise) return Promise.resolve();
+  return Promise.race([promise.catch(() => {}), sleep(ms)]);
+}
+
+/** @param {unknown} err */
+function errorParts(err) {
+  const obj = typeof err === "object" && err !== null ? /** @type {{ name?: unknown, message?: unknown }} */ (err) : null;
+  return {
+    name: obj?.name ? String(obj.name) : "",
+    message: obj?.message != null ? String(obj.message) : String(err ?? ""),
+  };
+}
+
+/** @param {unknown} err */
+function isBusyError(err) {
+  const { name, message } = errorParts(err);
+  const msg = message.toLowerCase();
+  return (
+    name === "DeviceBusyError" ||
+    msg.includes("unable to claim interface") ||
+    msg.includes("interface is already claimed") ||
+    msg.includes("already in use") ||
+    msg.includes("device busy") ||
+    msg.includes("libusb_error_busy")
+  );
+}
+
+/** @param {unknown} err */
+function isTransientUsbError(err) {
+  const { name, message } = errorParts(err);
+  const msg = message.toLowerCase();
+  return (
+    name === "NetworkError" ||
+    name === "AbortError" ||
+    msg.includes("connection closed unexpectedly") ||
+    msg.includes("transfer error") ||
+    msg.includes("transferin") ||
+    msg.includes("transferout") ||
+    msg.includes("device was disconnected")
+  );
+}
+
+/**
+ * Safely close a raw WebUSB device handle.
+ * Calling close() directly atomically aborts pending transfers and releases claimed interfaces.
+ * @param {any} rawDevice
+ */
+async function safeCloseUsb(rawDevice) {
+  if (!rawDevice) return;
+  try {
+    if (rawDevice.opened) await rawDevice.close();
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Reset a WebUSB device to unstick a wedged Android adbd transport without replugging the cable.
+ * @param {any} rawDevice
+ */
+async function resetUsbDevice(rawDevice) {
+  if (!rawDevice) return;
+  try {
+    if (!rawDevice.opened) await rawDevice.open();
+    if (typeof rawDevice.reset === "function") await rawDevice.reset();
+  } catch {
+    /* reset may throw on some platforms or trigger re-enumeration */
+  } finally {
+    await safeCloseUsb(rawDevice);
+  }
+}
 
 const BYTES_PER_SAMPLE = 2; // Signed 16-bit little-endian PCM
 const BYTES_PER_FRAME = BYTES_PER_SAMPLE * AUDIO_CHANNELS;
@@ -179,6 +267,8 @@ function diagnoseError(err, ctx = {}) {
 
   if (
     combined.includes("device was disconnected") ||
+    combined.includes("connection closed unexpectedly") ||
+    combined.includes("transfer error") ||
     combined.includes("transferout") ||
     combined.includes("transferin") ||
     combined.includes("disconnected")
@@ -485,12 +575,94 @@ function initApp() {
     /** @type {any} */
     adb: null,
     /** @type {any} */
+    usbDevice: null,
+    /** @type {any} */
     client: null,
     /** @type {any} */
     videoDecoder: null,
     /** @type {any} */
     libs: null,
+    /** @type {(() => void) | null} */
+    releaseLock: null,
   };
+
+  const tabId = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : String(Math.random());
+  const usbChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(USB_CHANNEL_NAME) : null;
+
+  /** Acquire exclusive cross-tab WebUSB lock; asks any other phonetab tab to yield cleanly. */
+  async function acquireUsbLock() {
+    releaseUsbLock();
+    if (!navigator.locks) return;
+    try {
+      const snapshot = await navigator.locks.query();
+      const heldByOther = snapshot.held?.some((l) => l.name === USB_LOCK_NAME);
+      if (heldByOther) {
+        setStatus("Releasing phone from another tab...");
+        usbChannel?.postMessage({ type: "release-usb", senderId: tabId });
+      }
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve(undefined);
+        };
+        const timer = setTimeout(done, 2500);
+        navigator.locks
+          .request(USB_LOCK_NAME, () => {
+            clearTimeout(timer);
+            return new Promise((release) => {
+              state.releaseLock = () => {
+                state.releaseLock = null;
+                release(undefined);
+              };
+              done();
+            });
+          })
+          .catch(done);
+      });
+    } catch {
+      /* proceed without cross-tab lock if unavailable */
+    }
+  }
+
+  function releaseUsbLock() {
+    const fn = state.releaseLock;
+    state.releaseLock = null;
+    fn?.();
+  }
+
+  /** Wait for an authorized ADB device to appear (e.g. after USB re-enumeration). */
+  async function waitForUsbDevice(manager, preferredSerial = "", timeoutMs = REENUM_WAIT_MS) {
+    const pick = async () => {
+      const devs = await manager.getDevices();
+      if (!devs.length) return null;
+      if (preferredSerial) {
+        const match = devs.find((d) => d.serial === preferredSerial);
+        if (match) return match;
+      }
+      return devs[0];
+    };
+    const existing = await pick();
+    if (existing) return existing;
+
+    return new Promise((resolve) => {
+      let finished = false;
+      const finish = async () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        navigator.usb.removeEventListener("connect", onConnect);
+        resolve(await pick());
+      };
+      const onConnect = () => {
+        // Give the OS/Chromium a brief beat after USB connect before claiming
+        setTimeout(finish, 150);
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      navigator.usb.addEventListener("connect", onConnect);
+    });
+  }
 
   const isLinux = /linux/i.test(navigator.userAgent || "");
 
@@ -612,7 +784,7 @@ function initApp() {
     syncControlsUI();
   }
 
-  async function disconnect(reasonError = null, stage = "") {
+  async function disconnect(reasonError = null, stage = "", { silent = false, notice = "" } = {}) {
     const wasConnected = state.connected;
     state.connected = false;
     state.videoWidth = 0;
@@ -626,18 +798,23 @@ function initApp() {
     state.videoDecoder = null;
 
     try {
-      await state.client?.close?.();
+      await settleWithin(state.client?.close?.(), 800);
     } catch {
       /* ignore cleanup errors */
     }
     state.client = null;
 
     try {
-      await state.adb?.close?.();
+      await settleWithin(state.adb?.close?.(), 800);
     } catch {
       /* ignore cleanup errors */
     }
     state.adb = null;
+
+    const rawUsb = state.usbDevice;
+    state.usbDevice = null;
+    await safeCloseUsb(rawUsb);
+    releaseUsbLock();
 
     await audioPlayer.close();
     renderer.clearBlack();
@@ -649,8 +826,73 @@ function initApp() {
 
     if (reasonError) {
       showError(reasonError, stage);
-    } else if (wasConnected) {
+    } else if (notice) {
+      bootstrapAlert({ title: "Disconnected", body: notice, color: "info" });
+    } else if (wasConnected && !silent) {
       bootstrapAlert({ title: "Disconnected", body: "Phone mirroring stopped.", color: "secondary" });
+    }
+  }
+
+  /**
+   * Authenticate ADB with two-tier timeout:
+   * - If adbd sends no response within STUCK_AUTH_TIMEOUT_MS, treat it as stuck (caller can USB-reset & retry).
+   * - Once adbd responds with AUTH (phone is alive and may show "Allow USB debugging?"), allow USER_AUTH_TIMEOUT_MS.
+   */
+  async function authenticateAdb(libs, device, connection) {
+    const rawStore = new libs.AdbWebCredentialStore("WebUSB Phone Mirror");
+    let phoneResponded = false;
+    const trackedStore = {
+      generateKey: () => {
+        phoneResponded = true;
+        return rawStore.generateKey();
+      },
+      iterateKeys: () => {
+        phoneResponded = true;
+        return rawStore.iterateKeys();
+      },
+    };
+
+    let timerId = null;
+    let settled = false;
+
+    const timeoutPromise = new Promise((_, reject) => {
+      const checkStuck = () => {
+        if (settled) return;
+        if (!phoneResponded) {
+          safeCloseUsb(device.raw).catch(() => {});
+          reject(Object.assign(new Error("Phone ADB daemon did not respond; resetting USB."), { code: "STUCK_AUTH" }));
+          return;
+        }
+        timerId = setTimeout(() => {
+          if (settled) return;
+          safeCloseUsb(device.raw).catch(() => {});
+          reject(
+            Object.assign(new Error("Timed out waiting for ADB authentication (phone may be locked or offline)."), {
+              code: "AUTH_TIMEOUT",
+            }),
+          );
+        }, USER_AUTH_TIMEOUT_MS - STUCK_AUTH_TIMEOUT_MS);
+      };
+      timerId = setTimeout(checkStuck, STUCK_AUTH_TIMEOUT_MS);
+    });
+
+    try {
+      const transport = await Promise.race([
+        libs.AdbDaemonTransport.authenticate({
+          serial: device.serial,
+          connection,
+          credentialStore: trackedStore,
+        }),
+        timeoutPromise,
+      ]);
+      settled = true;
+      if (timerId) clearTimeout(timerId);
+      return transport;
+    } catch (err) {
+      settled = true;
+      if (timerId) clearTimeout(timerId);
+      await safeCloseUsb(device.raw);
+      throw err;
     }
   }
 
@@ -667,6 +909,10 @@ function initApp() {
       return;
     }
 
+    if (state.connected) {
+      await disconnect(null, "", { silent: true });
+    }
+
     setConnecting(true);
     let stage = "init";
 
@@ -675,6 +921,8 @@ function initApp() {
       await audioPlayer.init();
 
       setStatus("Loading WebUSB ADB modules...");
+      // Start fetching scrcpy-server in parallel with module load to minimize connect latency
+      const serverFetch = fetchScrcpyServer().catch(() => null);
       const libs = await loadAdbLibs();
       state.libs = libs;
 
@@ -683,66 +931,153 @@ function initApp() {
         throw new Error("WebUSB is not supported in this browser.");
       }
 
+      // First try already-authorized devices (one-click reconnect without browser picker!).
+      // Fall back to requestDevice() immediately while user activation is fresh if 0 or >1 devices.
       stage = "request-device";
-      setStatus("Select your Android phone in the browser USB prompt...");
-      const device = await manager.requestDevice();
+      let knownDevices = await manager.getDevices();
+      let device = knownDevices.length === 1 ? knownDevices[0] : null;
+      if (!device) {
+        setStatus("Select your Android phone in the browser USB prompt...");
+        device = await manager.requestDevice();
+      }
       if (!device) {
         throw Object.assign(new Error("No device selected."), { name: "NotFoundError" });
       }
+      const preferredSerial = device.serial;
 
-      stage = "usb-connect";
-      setStatus("Claiming USB debugging interface...");
-      const connection = await device.connect();
+      // Ask any other open phonetab tab to release USB cleanly before we claim it
+      await acquireUsbLock();
 
-      stage = "auth";
-      setStatus("Authenticating ADB... Check your phone and tap 'Allow USB debugging' if prompted.");
-      const credentialStore = new libs.AdbWebCredentialStore("WebUSB Phone Mirror");
-      const transport = await Promise.race([
-        libs.AdbDaemonTransport.authenticate({
-          serial: device.serial,
-          connection,
-          credentialStore,
-        }),
-        new Promise((_, reject) =>
-          setTimeout(() => {
+      let adb = null;
+      let client = null;
+      let didUsbReset = false;
+      let stuckAttempts = 0;
+
+      for (let attempt = 1; attempt <= MAX_CONNECT_ATTEMPTS; attempt++) {
+        // Re-fetch fresh USBDevice on retries (e.g. after USB re-enumeration or reset)
+        if (attempt > 1) {
+          setStatus(`Reconnecting to phone (attempt ${attempt}/${MAX_CONNECT_ATTEMPTS})...`);
+          device = await waitForUsbDevice(manager, preferredSerial, REENUM_WAIT_MS);
+          if (!device) {
+            throw new Error("The phone disconnected while reconnecting.");
+          }
+        }
+        state.usbDevice = device.raw;
+
+        try {
+          stage = "usb-connect";
+          setStatus(
+            attempt === 1
+              ? "Claiming USB debugging interface..."
+              : `Claiming USB interface (attempt ${attempt}/${MAX_CONNECT_ATTEMPTS})...`,
+          );
+          const connection = await device.connect();
+
+          stage = "auth";
+          setStatus("Authenticating ADB... Check your phone and tap 'Allow USB debugging' if prompted.");
+          const transport = await authenticateAdb(libs, device, connection);
+          adb = new libs.Adb(transport);
+          state.adb = adb;
+
+          stage = "fetch-server";
+          setStatus("Fetching scrcpy server binary...");
+          const serverBytes = (await serverFetch) ?? (await fetchScrcpyServer());
+
+          stage = "push-server";
+          setStatus("Uploading scrcpy server to phone...");
+          const pushStream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(serverBytes);
+              controller.close();
+            },
+          });
+          await libs.AdbScrcpyClient.pushServer(adb, pushStream, SCRCPY_SERVER_PATH);
+
+          stage = "scrcpy-start";
+          setStatus("Starting screen & audio stream...");
+          const options = new libs.AdbScrcpyOptions3_3({
+            video: true,
+            videoCodec: "h264",
+            audio: true,
+            audioCodec: "raw",
+            control: true,
+            clipboardAutosync: false,
+            cleanup: true,
+          });
+
+          client = await libs.AdbScrcpyClient.start(adb, SCRCPY_SERVER_PATH, options);
+          state.client = client;
+          break;
+        } catch (err) {
+          // Clean up any partial resources from this attempt before deciding whether to retry
+          try {
+            await settleWithin(client?.close?.(), 500);
+          } catch {
+            /* ignore */
+          }
+          client = null;
+          state.client = null;
+          try {
+            await settleWithin(adb?.close?.(), 500);
+          } catch {
+            /* ignore */
+          }
+          adb = null;
+          state.adb = null;
+
+          const errCode = /** @type {any} */ (err)?.code;
+          if (errCode === "AUTH_TIMEOUT") {
             stage = "auth-timeout";
-            connection.readable.cancel().catch(() => {});
-            connection.writable.close().catch(() => {});
-            reject(new Error("Timed out waiting for ADB authentication (phone may be locked or offline)."));
-          }, 25_000),
-        ),
-      ]);
-      const adb = new libs.Adb(transport);
-      state.adb = adb;
+            throw err;
+          }
 
-      stage = "fetch-server";
-      setStatus("Fetching scrcpy server binary...");
-      const serverBytes = await fetchScrcpyServer();
+          const isLastAttempt = attempt >= MAX_CONNECT_ATTEMPTS;
+          if (errCode === "STUCK_AUTH" && !isLastAttempt && stuckAttempts < 2) {
+            stuckAttempts++;
+            // Allow pending WebUSB transferIn error handlers (~100ms) to unwind before resetting
+            await safeCloseUsb(device.raw);
+            await sleep(200);
+            if (!didUsbReset) {
+              didUsbReset = true;
+              setStatus("Phone ADB did not respond — resetting USB connection...");
+              await resetUsbDevice(device.raw);
+              await sleep(1000);
+            } else {
+              setStatus("Waiting for phone ADB to become ready...");
+              await sleep(1000);
+            }
+            continue;
+          }
 
-      stage = "push-server";
-      setStatus("Uploading scrcpy server to phone...");
-      const pushStream = new ReadableStream({
-        start(controller) {
-          controller.enqueue(serverBytes);
-          controller.close();
-        },
-      });
-      await libs.AdbScrcpyClient.pushServer(adb, pushStream, SCRCPY_SERVER_PATH);
+          if (isBusyError(err) && !isLastAttempt) {
+            const delay = BUSY_BACKOFF_MS[Math.min(attempt - 1, BUSY_BACKOFF_MS.length - 1)];
+            setStatus(`USB interface is busy — retrying (${attempt}/${MAX_CONNECT_ATTEMPTS - 1})...`);
+            await safeCloseUsb(device.raw);
+            await sleep(delay);
+            continue;
+          }
 
-      stage = "scrcpy-start";
-      setStatus("Starting screen & audio stream...");
-      const options = new libs.AdbScrcpyOptions3_3({
-        video: true,
-        videoCodec: "h264",
-        audio: true,
-        audioCodec: "raw",
-        control: true,
-        clipboardAutosync: false,
-        cleanup: true,
-      });
+          if (isTransientUsbError(err) && !isLastAttempt) {
+            setStatus("Phone USB reset — waiting to reconnect...");
+            if (!didUsbReset && attempt >= 2) {
+              didUsbReset = true;
+              await resetUsbDevice(device.raw);
+            } else {
+              await safeCloseUsb(device.raw);
+            }
+            await sleep(400);
+            continue;
+          }
 
-      const client = await libs.AdbScrcpyClient.start(adb, SCRCPY_SERVER_PATH, options);
-      state.client = client;
+          await safeCloseUsb(device.raw);
+          if (errCode === "STUCK_AUTH") stage = "auth-timeout";
+          throw err;
+        }
+      }
+
+      if (!client || !device) {
+        throw new Error("Could not establish connection to phone.");
+      }
 
       // Consume server stdout so the process never blocks, and surface input permission errors
       let warnedInjectEvents = false;
@@ -1039,6 +1374,35 @@ function initApp() {
     }
   });
 
+  // Release USB cleanly if another phonetab tab asks to take over
+  usbChannel?.addEventListener("message", (event) => {
+    if (event.data?.type === "release-usb" && event.data?.senderId !== tabId) {
+      if (state.connected || state.usbDevice) {
+        disconnect(null, "", { notice: "Phone connection was moved to another tab." });
+      }
+    }
+  });
+
+  // React immediately when the active phone is physically unplugged
+  if ("usb" in navigator && typeof navigator.usb.addEventListener === "function") {
+    navigator.usb.addEventListener("disconnect", (event) => {
+      if (state.connected && state.usbDevice && event.device === state.usbDevice) {
+        disconnect(new Error("The phone was disconnected."), "disconnected");
+      }
+    });
+  }
+
+  // Best-effort USB cleanup on tab close or reload so the next tab connects cleanly
+  window.addEventListener("pagehide", () => {
+    if (state.connected || state.usbDevice) {
+      state.videoDecoder?.dispose?.();
+      state.client?.close?.().catch?.(() => {});
+      state.adb?.close?.().catch?.(() => {});
+      safeCloseUsb(state.usbDevice).catch(() => {});
+      releaseUsbLock();
+    }
+  });
+
   // Proactive check on page load if WebUSB is unavailable
   if (!("usb" in navigator)) {
     showError(new Error("WebUSB is not supported in this browser."), "webusb-unsupported");
@@ -1055,6 +1419,22 @@ if (document.readyState === "loading") {
   initApp();
 }
 
-/** @type {any} */ (window).__phonetab = { diagnoseError, decodePcm16Stereo, mapClientToVideo };
+/** @type {any} */ (window).__phonetab = {
+  diagnoseError,
+  decodePcm16Stereo,
+  mapClientToVideo,
+  isBusyError,
+  isTransientUsbError,
+};
 
-export { SCRCPY_SERVER_URL, SCRCPY_SERVER_PATH, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS, diagnoseError, decodePcm16Stereo, mapClientToVideo };
+export {
+  SCRCPY_SERVER_URL,
+  SCRCPY_SERVER_PATH,
+  AUDIO_SAMPLE_RATE,
+  AUDIO_CHANNELS,
+  diagnoseError,
+  decodePcm16Stereo,
+  mapClientToVideo,
+  isBusyError,
+  isTransientUsbError,
+};
