@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebUSB Phone Mirror</title>
+  <meta name="description" content="Mirror an Android phone's screen and audio into a browser tab via WebUSB for clean screen-sharing." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%2309090b%22%2F%3E%3Crect%20x%3D%2218%22%20y%3D%228%22%20width%3D%2228%22%20height%3D%2248%22%20rx%3D%225%22%20fill%3D%22none%22%20stroke%3D%22%2338bdf8%22%20stroke-width%3D%224%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2248%22%20r%3D%222.5%22%20fill%3D%22%2338bdf8%22%2F%3E%3C%2Fsvg%3E" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/css/bootstrap.min.css" rel="stylesheet" crossorigin="anonymous" />
+  <link rel="stylesheet" href="../common/theme.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.css" crossorigin="anonymous" />
+  <!-- Deduplicate @yume-chan/stream-extra so Consumable instances match across adb & scrcpy -->
+  <script type="importmap">
+    {
+      "imports": {
+        "@yume-chan/adb": "https://cdn.jsdelivr.net/npm/@yume-chan/adb@2/+esm",
+        "@yume-chan/adb-daemon-webusb": "https://cdn.jsdelivr.net/npm/@yume-chan/adb-daemon-webusb@2/+esm",
+        "@yume-chan/adb-credential-web": "https://cdn.jsdelivr.net/npm/@yume-chan/adb-credential-web@2/+esm",
+        "@yume-chan/adb-scrcpy": "https://cdn.jsdelivr.net/npm/@yume-chan/adb-scrcpy@2/+esm",
+        "@yume-chan/scrcpy": "https://cdn.jsdelivr.net/npm/@yume-chan/scrcpy@2/+esm",
+        "@yume-chan/scrcpy-decoder-webcodecs": "https://cdn.jsdelivr.net/npm/@yume-chan/scrcpy-decoder-webcodecs@2/+esm",
+        "https://cdn.jsdelivr.net/npm/@yume-chan/stream-extra@2.1.0/+esm": "https://cdn.jsdelivr.net/npm/@yume-chan/stream-extra@2.6.1/+esm",
+        "https://cdn.jsdelivr.net/npm/@yume-chan/stream-extra@2.5.3/+esm": "https://cdn.jsdelivr.net/npm/@yume-chan/stream-extra@2.6.1/+esm"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --stage-bg: #000000;
+      --dock-bg: rgba(18, 20, 24, 0.88);
+      --dock-border: rgba(255, 255, 255, 0.14);
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--stage-bg);
+      color: #f8f9fa;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--stage-bg);
+    }
+
+    #screen-canvas {
+      display: block;
+      max-width: 100vw;
+      max-height: 100dvh;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      background: #000;
+      touch-action: none;
+      user-select: none;
+    }
+
+    #screen-canvas.control-active {
+      cursor: pointer;
+    }
+
+    #setup-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      background: radial-gradient(circle at top, rgba(56, 189, 248, 0.12), rgba(0, 0, 0, 0.96) 60%);
+      overflow-y: auto;
+    }
+
+    #setup-card {
+      width: 100%;
+      max-width: 34rem;
+      background: rgba(18, 20, 26, 0.94);
+      border: 1px solid var(--dock-border);
+      border-radius: 1rem;
+      backdrop-filter: blur(12px);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    }
+
+    #controls-dock {
+      position: fixed;
+      right: 1rem;
+      top: 50%;
+      z-index: 30;
+      transform: translateY(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.375rem;
+      padding: 0.5rem;
+      background: var(--dock-bg);
+      border: 1px solid var(--dock-border);
+      border-radius: 1rem;
+      backdrop-filter: blur(12px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      max-height: calc(100dvh - 2rem);
+      overflow-y: auto;
+    }
+
+    #controls-dock.controls-hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(calc(100% + 1.5rem), -50%);
+    }
+
+    .dock-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      border-radius: 0.6rem;
+      padding: 0.4rem 0.65rem;
+      font-size: 0.85rem;
+      line-height: 1;
+      white-space: nowrap;
+    }
+
+    .dock-btn kbd {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 1.25rem;
+      height: 1.25rem;
+      padding: 0 0.25rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.7rem;
+      line-height: 1;
+      color: inherit;
+      background: color-mix(in srgb, currentColor 14%, transparent);
+      border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+      border-radius: 0.25rem;
+      opacity: 0.92;
+    }
+
+    /* Subtle right-edge mouse hover zone to reveal hidden controls without cluttering the shared tab */
+    #reveal-zone {
+      position: fixed;
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 25;
+      width: 3rem;
+      height: 12rem;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding-right: 0.4rem;
+    }
+
+    #reveal-btn {
+      opacity: 0;
+      transition: opacity 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      line-height: 1;
+      padding: 0.35rem 0.65rem;
+      background: var(--dock-bg);
+      border: 1px solid var(--dock-border);
+      color: #f8f9fa;
+      white-space: nowrap;
+    }
+
+    #reveal-btn kbd {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 1.15rem;
+      height: 1.15rem;
+      padding: 0 0.2rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.68rem;
+      line-height: 1;
+      color: inherit;
+      background: color-mix(in srgb, currentColor 14%, transparent);
+      border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+      border-radius: 0.25rem;
+    }
+
+    #reveal-zone:hover #reveal-btn,
+    #reveal-btn:focus-visible {
+      opacity: 0.95;
+    }
+
+    #blackout-badge {
+      position: fixed;
+      top: 1rem;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 15;
+      pointer-events: none;
+      opacity: 0.65;
+    }
+
+    .step-list {
+      list-style: none;
+      padding-left: 0;
+      margin-bottom: 0;
+    }
+
+    .step-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      padding: 0.2rem 0;
+      font-size: 0.875rem;
+    }
+
+    .cmd-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      background: rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 0.5rem;
+      padding: 0.4rem 0.6rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #controls-dock,
+      #reveal-btn {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <main id="stage" aria-label="Mirrored Android screen">
+    <canvas id="screen-canvas" width="0" height="0" aria-label="Android phone screen"></canvas>
+    <div id="blackout-badge" class="badge rounded-pill text-bg-dark border border-secondary d-none">
+      <i class="bi bi-camera-video-off me-1"></i>Video paused (blacked out)
+    </div>
+  </main>
+
+  <section id="setup-overlay" aria-label="Connect Android phone">
+    <div id="setup-card" class="p-4">
+      <header class="d-flex align-items-center justify-content-between gap-2 mb-3">
+        <div>
+          <h1 class="fs-4 mb-1">
+            <i class="bi bi-phone me-2 text-info"></i>WebUSB Phone Mirror
+          </h1>
+          <p class="text-body-secondary small mb-0">
+            Mirror Android screen &amp; audio directly in this tab for clean screen-sharing.
+          </p>
+        </div>
+        <a href="../" class="btn btn-sm btn-outline-secondary" title="All tools" aria-label="Back to all tools">
+          <i class="bi bi-grid"></i>
+        </a>
+      </header>
+
+      <div class="d-grid gap-2 mb-3">
+        <button type="button" id="connect-btn" class="btn btn-info btn-lg fw-semibold">
+          <span id="connect-spinner" class="spinner-border spinner-border-sm me-2 d-none" role="status" aria-hidden="true"></span>
+          <i id="connect-icon" class="bi bi-usb-plug me-2"></i>
+          <span id="connect-label">Connect Phone</span>
+        </button>
+      </div>
+
+      <div id="status-panel" class="alert alert-secondary py-2 px-3 small d-none" role="status" aria-live="polite">
+        <div class="d-flex align-items-center gap-2">
+          <span class="spinner-border spinner-border-sm text-info flex-shrink-0" aria-hidden="true"></span>
+          <span id="status-text">Ready to connect.</span>
+        </div>
+      </div>
+
+      <div id="error-panel" class="alert alert-danger py-3 px-3 small d-none" role="alert">
+        <div class="d-flex align-items-start gap-2">
+          <i class="bi bi-exclamation-triangle-fill fs-5 flex-shrink-0 mt-1"></i>
+          <div class="flex-grow-1">
+            <div id="error-title" class="fw-semibold mb-1"></div>
+            <p id="error-detail" class="mb-2"></p>
+            <div id="error-command-wrap" class="cmd-box mb-2 d-none">
+              <code id="error-command"></code>
+              <button type="button" id="copy-command-btn" class="btn btn-sm btn-outline-light py-0 px-2">
+                <i class="bi bi-clipboard me-1"></i>Copy
+              </button>
+            </div>
+            <ul id="error-steps" class="mb-0 ps-3"></ul>
+            <details id="error-raw-wrap" class="mt-2 d-none">
+              <summary class="text-body-secondary">Technical details</summary>
+              <pre id="error-raw" class="mt-1 mb-0 small text-wrap"></pre>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div id="checklist" class="border-top border-secondary-subtle pt-3 mt-3">
+        <div class="text-body-secondary small fw-semibold mb-2">Before you connect</div>
+        <ul class="step-list text-body-secondary">
+          <li><i class="bi bi-1-circle text-info mt-1"></i><span>Plug your Android phone in with a data-capable USB cable and enable <strong>USB debugging</strong> in Developer Options.</span></li>
+          <li><i class="bi bi-2-circle text-info mt-1"></i><span>Close any local <code>adb</code> server (<code>adb kill-server</code>) or other WebUSB tab using the phone.</span></li>
+          <li><i class="bi bi-3-circle text-info mt-1"></i><span>Click <strong>Connect Phone</strong>, pick your phone in the browser prompt, and tap <strong>Allow</strong> on the phone if asked.</span></li>
+          <li><i class="bi bi-4-circle text-info mt-1"></i><span>Use Chrome/Edge <strong>Share this tab</strong> (with tab audio) and press <kbd>H</kbd> to hide the control bar.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div id="reveal-zone" class="d-none">
+    <button type="button" id="reveal-btn" aria-label="Show controls">
+      <i class="bi bi-chevron-left"></i>
+      <span>Controls</span>
+      <kbd>H</kbd>
+    </button>
+  </div>
+
+  <div id="controls-dock" class="d-none" role="toolbar" aria-label="Mirroring controls">
+    <span id="device-badge" class="badge text-bg-dark border border-secondary-subtle px-2 py-1 d-inline-flex align-items-center justify-content-center gap-1" title="Connected device">
+      <i class="bi bi-circle-fill text-success" style="font-size: 0.5rem;"></i>
+      <span id="device-name">Phone</span>
+    </span>
+
+    <button type="button" id="toggle-video-btn" data-control="video" class="btn btn-sm btn-outline-light dock-btn" aria-pressed="false" title="Pause and black out video (V)">
+      <i class="bi bi-camera-video"></i>
+      <span>Video</span>
+      <kbd>V</kbd>
+    </button>
+
+    <button type="button" id="toggle-audio-btn" data-control="audio" class="btn btn-sm btn-outline-light dock-btn" aria-pressed="false" title="Mute or unmute phone audio (M)">
+      <i class="bi bi-volume-up"></i>
+      <span>Audio</span>
+      <kbd>M</kbd>
+    </button>
+
+    <button type="button" id="toggle-touch-btn" data-control="touch" class="btn btn-sm btn-info dock-btn" aria-pressed="true" title="Forward touch and mouse controls to phone (T)">
+      <i class="bi bi-hand-index-thumb"></i>
+      <span>Control</span>
+      <kbd>T</kbd>
+    </button>
+
+    <hr class="border-secondary-subtle my-1" />
+
+    <button type="button" id="nav-home-btn" data-control="home" class="btn btn-sm btn-outline-light dock-btn" title="Home screen (O or Home)">
+      <i class="bi bi-house"></i>
+      <span>Home</span>
+      <kbd>O</kbd>
+    </button>
+
+    <button type="button" id="nav-back-btn" data-control="back" class="btn btn-sm btn-outline-light dock-btn" title="Back (B or Esc)">
+      <i class="bi bi-arrow-left"></i>
+      <span>Back</span>
+      <kbd>B</kbd>
+    </button>
+
+    <button type="button" id="nav-recents-btn" data-control="recents" class="btn btn-sm btn-outline-light dock-btn" title="Recent apps (R)">
+      <i class="bi bi-layers"></i>
+      <span>Recents</span>
+      <kbd>R</kbd>
+    </button>
+
+    <button type="button" id="nav-notifications-btn" data-control="notifications" class="btn btn-sm btn-outline-light dock-btn" title="Notification shade (N)">
+      <i class="bi bi-bell"></i>
+      <span>Notifs</span>
+      <kbd>N</kbd>
+    </button>
+
+    <hr class="border-secondary-subtle my-1" />
+
+    <button type="button" id="hide-controls-btn" data-control="hide" class="btn btn-sm btn-outline-secondary dock-btn" title="Hide control bar (H)">
+      <i class="bi bi-eye-slash"></i>
+      <span>Hide</span>
+      <kbd>H</kbd>
+    </button>
+
+    <button type="button" id="disconnect-btn" data-control="disconnect" class="btn btn-sm btn-outline-danger dock-btn" title="Disconnect phone">
+      <i class="bi bi-plug"></i>
+      <span>Disconnect</span>
+    </button>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.6/dist/js/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
+  <script type="module" src="script.js"></script>
+</body>
+
+</html>

@@ -6,6 +6,7 @@ A collection of single page web apps, mostly LLM generated. Hosted at [tools.s-a
 
 Listed in the same order as the home page.
 
+- **[WebUSB Phone Mirror](./phonetab/)**: Mirror an Android phone's screen and audio into a browser tab via WebUSB for clean screen-sharing.
 - **[Unicoder](./unicoder/)**: Convert Markdown to text to unicode equivalent with formatting.
 - **[Trending Repositories](./trending-repos/)**: Scan weekly trending GitHub repos with status and language filters.
 - **[Music](./music/)**: Play your local music files and M3U playlists offline with ranked search, global media controls, continuous queue and listening history.

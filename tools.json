@@ -1,6 +1,13 @@
 {
   "tools": [
     {
+      "icon": "bi-phone",
+      "title": "WebUSB Phone Mirror",
+      "description": "Mirror an Android phone's screen and audio into a browser tab via WebUSB for clean screen-sharing.",
+      "url": "phonetab",
+      "created": "2026-12-22T09:03:00+08:00"
+    },
+    {
       "icon": "bi-code",
       "title": "Unicoder",
       "description": "Convert Markdown to text to unicode equivalent with formatting.",
