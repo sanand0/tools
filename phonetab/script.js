@@ -126,6 +126,24 @@ function diagnoseError(err, ctx = {}) {
   }
 
   if (
+    stage === "auth-timeout" ||
+    combined.includes("auth-timeout") ||
+    combined.includes("offline")
+  ) {
+    return {
+      title: "Phone did not respond to ADB authentication",
+      detail: "Timed out waiting for USB debugging authorization or an ADB response from the phone.",
+      command: "",
+      steps: [
+        "Unlock your phone screen and tap 'Allow' on the 'Allow USB debugging?' prompt if shown.",
+        "If no prompt appeared, the phone's ADB daemon may be stuck offline — unplug and replug the USB cable (or toggle USB debugging off and back on).",
+        "Click Connect Phone to try again.",
+      ],
+      raw: message,
+    };
+  }
+
+  if (
     stage === "auth" ||
     combined.includes("unauthorized") ||
     combined.includes("authentication") ||
@@ -679,11 +697,21 @@ function initApp() {
       stage = "auth";
       setStatus("Authenticating ADB... Check your phone and tap 'Allow USB debugging' if prompted.");
       const credentialStore = new libs.AdbWebCredentialStore("WebUSB Phone Mirror");
-      const transport = await libs.AdbDaemonTransport.authenticate({
-        serial: device.serial,
-        connection,
-        credentialStore,
-      });
+      const transport = await Promise.race([
+        libs.AdbDaemonTransport.authenticate({
+          serial: device.serial,
+          connection,
+          credentialStore,
+        }),
+        new Promise((_, reject) =>
+          setTimeout(() => {
+            stage = "auth-timeout";
+            connection.readable.cancel().catch(() => {});
+            connection.writable.close().catch(() => {});
+            reject(new Error("Timed out waiting for ADB authentication (phone may be locked or offline)."));
+          }, 25_000),
+        ),
+      ]);
       const adb = new libs.Adb(transport);
       state.adb = adb;
 

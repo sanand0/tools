@@ -79,6 +79,12 @@ describe("webusb phone mirror", () => {
     expect(res.steps.join(" ")).toMatch(/allow/i);
   });
 
+  it("detects ADB auth timeout / offline device", () => {
+    const res = helpers.diagnoseError(new Error("Timed out waiting for ADB authentication"), { stage: "auth-timeout" });
+    expect(res.title).toMatch(/did not respond/i);
+    expect(res.steps.join(" ")).toMatch(/replug|offline/i);
+  });
+
   it("detects Linux USB permission denied and mentions udev", () => {
     const err = Object.assign(new Error("Access denied."), { name: "SecurityError" });
     const res = helpers.diagnoseError(err, { stage: "usb-connect", isLinux: true });
