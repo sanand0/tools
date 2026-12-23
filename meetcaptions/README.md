@@ -1,6 +1,6 @@
 # Meeting Captions
 
-Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting video as MP4, and upload MP4 video backgrounds to Google Meet.
+Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting video as MP4, rewind a live Google Meet, and upload MP4 video backgrounds to Google Meet.
 
 ## Usage
 
@@ -65,6 +65,23 @@ If something goes wrong:
 - If the meeting's sound or your mic isn't available, the bar says so and that meter is striped.
 
 The folder is remembered per site. If Chrome offers **Allow on every visit**, later recordings start without asking again.
+
+## Replay
+
+Rewind a Google Meet while it's still going on. Desktop Chrome or Edge only.
+
+1. Drag the **Google Meet Replay** button from the tool page to your bookmarks bar.
+2. Click it when you join. There's no share prompt. A small movable bar shows how far back you can rewind. **It can only replay what happened after you clicked it.**
+3. Click **Replay** to open a resizable pop-up window 30 seconds back, or the icon beside it to use a new tab. The meeting stays live in its own tab.
+4. Drag the video's scrubber to any earlier point, use **−30s**, **−10s**, **+10s** (or the ← and → keys), or **Latest** to catch up. Play at up to 2× to catch up gradually; it returns to 1× when it does. The window shows the clock time you're watching and how far behind live it is.
+5. Under **Hear**, choose **Replay** (mutes the meeting for you only), **Live meeting** (mutes the replay) or **Both**. Closing the replay gives the meeting its sound back.
+
+What it keeps:
+
+- **Picture**: the largest incoming video, without Meet's buttons or captions. Videos at least half its size are included in their on-screen arrangement, so a grid stays a grid, while a presentation or a spotlighted speaker fills the picture. 1280×720 at up to 15 fps.
+- **Sound**: everyone else. Your own mic and camera aren't included.
+- **Nothing is saved.** The replay is held by the browser, at up to ~8 MB a minute, and is gone when you close or reload the Meet tab or click **✕**. Use **Record Meeting** to keep a file.
+- The newest second or two isn't available yet: video arrives in pieces about a second long.
 
 ## Output format
 

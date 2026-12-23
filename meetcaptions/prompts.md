@@ -1,5 +1,23 @@
 # Prompts
 
+<!--
+cd ~/code/tools/meetcaptions
+claude --model opus --effort medium
+-->
+
+In meetcaptions/ add a Google Meet Replay bookmarklet.
+It should capture the video and audio and allow the user to open a new tab to rewind and play from an earlier point.
+When the earlier video is playing, the current video is still visible on the main tab because it plays in a new resizable pop-up or tab, but the user can choose which audio to listen to.
+Feel free to use my logged in Edge browser via CDP on localhost:9222. Use devtools skill, prefer background browsing.
+You may create a new Meet and test it out.
+
+---
+
+If possible, add the bookmarklet to my Edge "Bookmarklets" folder in the bookmarks toolbar - which has a lot of other bookmarklets.
+Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
+
+<!-- claude --resume bfd444da-43e6-4b31-9398-590f1bfa1acc -->
+
 ## Teams captions - metadata parity, 21 Dec 2026
 
 <!--

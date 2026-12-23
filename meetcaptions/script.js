@@ -6,6 +6,7 @@ const providers = {
   "google-meet": { src: "meetcaptions.js", call: "meetcaptions.googleMeet.scrape();" },
   teams: { src: "meetcaptions.js", call: "meetcaptions.teams.scrape();" },
   record: { src: "meetrecord.js" },
+  replay: { src: "meetreplay.js" },
   "meet-mp4": { src: "meetbackground.js" },
 };
 

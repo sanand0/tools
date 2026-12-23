@@ -10,7 +10,7 @@ Listed in the same order as the home page.
 - **[Unicoder](./unicoder/)**: Convert Markdown to text to unicode equivalent with formatting.
 - **[Trending Repositories](./trending-repos/)**: Scan weekly trending GitHub repos with status and language filters.
 - **[Music](./music/)**: Play your local music files and M3U playlists offline with ranked search, global media controls, continuous queue and listening history.
-- **[Meeting Captions](./meetcaptions/)**: Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting video as MP4, and upload MP4 video backgrounds to Google Meet.
+- **[Meeting Captions](./meetcaptions/)**: Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting video as MP4, rewind a live Google Meet, and upload MP4 video backgrounds to Google Meet.
 - **[Codex Log Converter](./codexlog/)**: Turn Codex CLI session JSONL logs into Markdown recaps.
 - **[Live Poll](./poll/)**: Run live audience polls: participants scan a QR code to vote from their phones, and the presenter reveals results and saves them to a TSV file.
 - **[AI Conversation Scrapers](./aiscrapers/)**: Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, copying local backup paths, expanding ChatGPT prompts, and auto-continuing ChatGPT chats.
