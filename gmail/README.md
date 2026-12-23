@@ -1,3 +1,3 @@
 # Google Bookmarklets
 
-Bookmarklets for copying useful data from GMail, Google Calendar, and other Google apps.
+Bookmarklets for GMail, Google Calendar, and other Google apps: copy email headers, record Google Meet meetings.

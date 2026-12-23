@@ -16,7 +16,7 @@ Listed in the same order as the home page.
 - **[AI Conversation Scrapers](./aiscrapers/)**: Bookmarklets for copying AI chats and prompts as Markdown, exporting ChatGPT sidebar links, copying local backup paths, expanding ChatGPT prompts, and auto-continuing ChatGPT chats.
 - **[WhatsApp Scraper](./whatsappscraper/)**: Scrape WhatsApp chat messages as Markdown or JSON.
 - **[WhatsApp Thread Viewer](./whatsappview/)**: View WhatsApp chat messages in a threaded discussion.
-- **[Google Bookmarklets](./gmail/)**: Bookmarklets for copying useful data from GMail, Google Calendar, and other Google apps.
+- **[Google Bookmarklets](./gmail/)**: Bookmarklets for GMail, Google Calendar, and other Google apps: copy email headers, record Google Meet meetings.
 - **[X Thread Scraper](./xscraper/)**: Bookmarklet to copy a tweet and all its replies as Markdown or JSON (with buzz/keep).
 - **[Hacker News Thread Markdown](./hnmd/)**: Bookmarklet to copy a Hacker News thread as nested Markdown bullets.
 - **[LinkedIn Scraper Bookmarklets](./linkedinscraper/)**: Collection of LinkedIn bookmarklets that copy structured page data from your browser.

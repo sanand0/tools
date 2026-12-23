@@ -73,7 +73,7 @@
     {
       "icon": "bi-google",
       "title": "Google Bookmarklets",
-      "description": "Bookmarklets for copying useful data from GMail, Google Calendar, and other Google apps.",
+      "description": "Bookmarklets for GMail, Google Calendar, and other Google apps: copy email headers, record Google Meet meetings.",
       "url": "gmail",
       "created": "2026-07-24T00:00:00+00:00"
     },
