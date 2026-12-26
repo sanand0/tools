@@ -1,5 +1,10 @@
 # Prompts
 
+## Audio output, 26 Dec 2026
+
+In my music app in ~/tools/music on @LocalMCP2 I would like an option to choose the audio output device - on mobile as well as on laptop. Make sure your design is mobile and laptop friendly. Test, commit - including an update to prompts.md - and push to deploy.
+
+
 ## Song intro mode behavior, 19 Dec 2026
 
 <!--

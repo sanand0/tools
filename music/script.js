@@ -2486,6 +2486,93 @@ $("position").addEventListener("input", () =>
 $("volume").addEventListener("input", () =>
   control({ action: "volume", value: Number($("volume").value) }),
 );
+// Routing is browser-local and session-only: never silently select a speaker
+// on a later visit, or ask for microphone access without an explicit click.
+const outputSelect = $("output-device");
+const outputStatus = $("output-status");
+const supportsOutput = () => typeof audio.setSinkId === "function";
+const outputDevices = new Map();
+let outputBusy = false;
+function renderOutputs() {
+  const current = audio.sinkId || "";
+  const option = (label, value) => Object.assign(make("option", label), { value });
+  outputSelect.replaceChildren(option("System default", ""));
+  for (const [id, label] of outputDevices)
+    outputSelect.append(option(label, id));
+  if (current && !outputDevices.has(current))
+    outputSelect.append(option("Selected device (not listed)", current));
+  outputSelect.value = current;
+  const label = outputSelect.options[outputSelect.selectedIndex]?.textContent || "System default";
+  $("audio-output").title = "Audio output: " + label;
+  $("audio-output").setAttribute("aria-label", $("audio-output").title);
+  $("audio-output").classList.toggle("active", !!current);
+}
+async function refreshOutputs() {
+  const devices = await navigator.mediaDevices?.enumerateDevices?.() || [];
+  outputDevices.clear();
+  for (const device of devices) {
+    if (device.kind === "audiooutput" && device.deviceId && device.deviceId !== "default")
+      outputDevices.set(device.deviceId, device.label || "Audio output " + (outputDevices.size + 1));
+  }
+  renderOutputs();
+  outputStatus.textContent = outputDevices.size
+    ? "Select a device, or use the system default."
+    : "No additional outputs are exposed by this browser. Use system sound settings or allow more devices if offered.";
+}
+async function outputAction(task) {
+  if (outputBusy) return;
+  outputBusy = true;
+  for (const id of ["output-device", "output-picker", "output-refresh", "output-permission"])
+    $(id).disabled = true;
+  outputStatus.textContent = "Working…";
+  try {
+    await task();
+  } catch (error) {
+    if (error.name === "NotFoundError" || error.name === "NotAllowedError" || error.name === "AbortError")
+      outputStatus.textContent = "Output change not completed. " + error.message;
+    else outputStatus.textContent = "Audio output: " + error.message;
+  } finally {
+    renderOutputs();
+    outputBusy = false;
+    for (const id of ["output-device", "output-picker", "output-refresh", "output-permission"])
+      $(id).disabled = false;
+  }
+}
+$("audio-output").addEventListener("click", () => {
+  $("output-dialog").showModal();
+  const supported = supportsOutput();
+  const devices = navigator.mediaDevices;
+  $("output-picker").hidden = !(supported && devices?.selectAudioOutput);
+  $("output-refresh").hidden = !(supported && devices?.enumerateDevices);
+  $("output-permission").hidden = $("output-permission-help").hidden =
+    !(supported && !devices?.selectAudioOutput && devices?.getUserMedia);
+  outputSelect.disabled = !supported;
+  if (supported) outputAction(refreshOutputs);
+  else outputStatus.textContent = "This browser uses the system audio output. Change the device using your system controls.";
+});
+outputSelect.addEventListener("change", () => {
+  const id = outputSelect.value;
+  outputAction(async () => {
+    await audio.setSinkId(id);
+    outputStatus.textContent = "Playing through " + (outputDevices.get(id) || "system default") + ".";
+  });
+});
+$("output-picker").addEventListener("click", () => outputAction(async () => {
+  const device = await navigator.mediaDevices.selectAudioOutput();
+  await audio.setSinkId(device.deviceId === "default" ? "" : device.deviceId);
+  if (device.deviceId && device.deviceId !== "default")
+    outputDevices.set(device.deviceId, device.label || "Selected device");
+  outputStatus.textContent = "Audio output changed.";
+}));
+$("output-refresh").addEventListener("click", () => outputAction(refreshOutputs));
+$("output-permission").addEventListener("click", () => outputAction(async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  try { await refreshOutputs(); }
+  finally { stream.getTracks().forEach(track => track.stop()); }
+}));
+navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+  if ($("output-dialog").open && supportsOutput()) outputAction(refreshOutputs);
+});
 $("theme").addEventListener("click", () => control({ action: "theme" }));
 $("more").addEventListener("click", () => {
   state.limit += pageSize();
@@ -2508,7 +2595,8 @@ document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault();
       dialog.close();
-      focusShortcutSurface();
+      if (dialog.id === "output-dialog") $("audio-output").focus();
+      else focusShortcutSurface();
     }
     return;
   }

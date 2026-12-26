@@ -9,7 +9,7 @@ Listed in the same order as the home page.
 - **[WebUSB Phone Mirror](./phonetab/)**: Mirror an Android phone's screen and audio into a browser tab via WebUSB for clean screen-sharing.
 - **[Unicoder](./unicoder/)**: Convert Markdown to text to unicode equivalent with formatting.
 - **[Trending Repositories](./trending-repos/)**: Scan weekly trending GitHub repos with status and language filters.
-- **[Music](./music/)**: Play your local music files and M3U playlists offline with ranked search, global media controls, continuous queue and listening history.
+- **[Music](./music/)**: Play your local music files and M3U playlists offline with ranked search, audio output selection, global media controls, continuous queue and listening history.
 - **[Meeting Captions](./meetcaptions/)**: Bookmarklets to record Google Meet or Teams captions as Markdown or the meeting video as MP4, rewind a live Google Meet, and upload MP4 video backgrounds to Google Meet.
 - **[Codex Log Converter](./codexlog/)**: Turn Codex CLI session JSONL logs into Markdown recaps.
 - **[Live Poll](./poll/)**: Run live audience polls: participants scan a QR code to vote from their phones, and the presenter reveals results and saves them to a TSV file.

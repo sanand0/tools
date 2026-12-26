@@ -2264,6 +2264,114 @@ describe("music player integration", () => {
     expect(window.music.getQueue()[0].name).toBe("Second.ogg");
   });
 
+  it("switches the audio sink without restarting playback and handles unavailable outputs", async () => {
+    await connect();
+    const audio = nativeAudio();
+    let sink = "";
+    Object.defineProperty(audio, "sinkId", { get: () => sink });
+    audio.setSinkId = vi.fn(async (id) => {
+      if (id === "bad") throw new Error("Disconnected");
+      sink = id;
+    });
+    const devices = {};
+    Object.defineProperty(window.navigator, "mediaDevices", { value: devices, configurable: true });
+    devices.enumerateDevices = vi.fn(async () => [
+      { kind: "audiooutput", deviceId: "default", label: "Default" },
+      { kind: "audiooutput", deviceId: "headphones", label: "Bluetooth headphones" },
+      { kind: "audiooutput", deviceId: "bad", label: "Disconnected device" },
+      { kind: "audioinput", deviceId: "mic", label: "Microphone" },
+    ]);
+    await window.music.playM3U("New.m3u");
+    const source = audio.src;
+    const playCalls = audio.play.mock.calls.length;
+    const pauseCalls = audio.pause.mock.calls.length;
+    document.querySelector("#audio-output").click();
+    const select = document.querySelector("#output-device");
+    await waitFor(() => select.options.length === 3 && !select.disabled);
+    expect([...select.options].map(o => o.textContent)).toEqual([
+      "System default", "Bluetooth headphones", "Disconnected device",
+    ]);
+    const choose = async (id) => {
+      select.value = id;
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+      await waitFor(() => !select.disabled);
+    };
+    await choose("headphones");
+    expect(audio.setSinkId).toHaveBeenCalledWith("headphones");
+    expect(audio.sinkId).toBe("headphones");
+    expect(audio.src).toBe(source);
+    expect(audio.play.mock.calls.length).toBe(playCalls);
+    expect(audio.pause.mock.calls.length).toBe(pauseCalls);
+    await choose("bad");
+    expect(select.value).toBe("headphones");
+    expect(document.querySelector("#output-status").textContent).toContain("Disconnected");
+    await choose("");
+    expect(audio.sinkId).toBe("");
+  });
+
+  it("asks for access only on request and immediately stops the microphone", async () => {
+    const audio = document.querySelector("#audio");
+    audio.setSinkId = vi.fn(async () => {});
+    const stop = vi.fn();
+    let granted = false;
+    const devices = {
+      enumerateDevices: vi.fn(async () => granted ? [
+        { kind: "audiooutput", deviceId: "usb", label: "USB DAC" },
+      ] : []),
+      getUserMedia: vi.fn(async () => {
+        granted = true;
+        return { getTracks: () => [{ stop }] };
+      }),
+    };
+    Object.defineProperty(window.navigator, "mediaDevices", { value: devices, configurable: true });
+    document.querySelector("#audio-output").click();
+    const permission = document.querySelector("#output-permission");
+    await waitFor(() => !permission.disabled);
+    expect(devices.getUserMedia).not.toHaveBeenCalled();
+    expect(permission.hidden).toBe(false);
+    permission.click();
+    await waitFor(() => !permission.disabled);
+    expect(devices.getUserMedia).toHaveBeenCalledWith({ audio: true });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(document.querySelector("#output-device").textContent).toContain("USB DAC");
+  });
+
+  it("uses the browser audio picker when offered and handles cancellation", async () => {
+    const audio = document.querySelector("#audio");
+    let sink = "";
+    Object.defineProperty(audio, "sinkId", { get: () => sink });
+    audio.setSinkId = vi.fn(async (id) => { sink = id; });
+    const devices = {
+      enumerateDevices: vi.fn(async () => []),
+      selectAudioOutput: vi.fn(async () => ({ deviceId: "usb", label: "USB DAC" })),
+    };
+    Object.defineProperty(window.navigator, "mediaDevices", { value: devices, configurable: true });
+    document.querySelector("#audio-output").click();
+    const picker = document.querySelector("#output-picker");
+    await waitFor(() => !picker.disabled);
+    expect(picker.hidden).toBe(false);
+    expect(document.querySelector("#output-permission").hidden).toBe(true);
+    picker.click();
+    await waitFor(() => !picker.disabled);
+    expect(audio.sinkId).toBe("usb");
+    expect(document.querySelector("#output-device").value).toBe("usb");
+    devices.selectAudioOutput.mockRejectedValueOnce(new window.DOMException("Cancelled", "NotAllowedError"));
+    picker.click();
+    await waitFor(() => !picker.disabled);
+    expect(audio.sinkId).toBe("usb");
+    expect(document.querySelector("#output-status").textContent).toContain("Cancelled");
+  });
+
+  it("offers the system route when direct output switching is unavailable", async () => {
+    const audio = document.querySelector("#audio");
+    audio.setSinkId = undefined;
+    document.querySelector("#audio-output").click();
+    expect(document.querySelector("#output-dialog").open).toBe(true);
+    expect(document.querySelector("#output-device").disabled).toBe(true);
+    expect(document.querySelector("#output-status").textContent).toContain("system");
+    expect(document.querySelector("#output-permission").hidden).toBe(true);
+  });
+
   it("uses gentle upper-range volume, reversible mute, native synchronization and keyboard shortcuts", async () => {
     await connect();
     const audio = document.querySelector("#audio");

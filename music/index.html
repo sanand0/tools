@@ -17,7 +17,7 @@
     <meta name="music-app-version" content="3" />
     <meta name="theme-color" content="#141b20" />
     <title>Music · Your files, your listening</title>
-    <meta name="description" content="Play your local music files and M3U playlists offline with ranked search, global media controls, continuous queue and listening history." />
+    <meta name="description" content="Play your local music files and M3U playlists offline with ranked search, audio output selection, global media controls, continuous queue and listening history." />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -309,8 +309,12 @@
       </div>
       <div class="sound">
         <label for="speed">Speed</label
-        ><select id="speed" aria-label="Playback speed"></select
-        ><button
+        ><select id="speed" aria-label="Playback speed"></select>
+        <button id="audio-output" class="btn btn-sm" type="button"
+          title="Audio output: System default" aria-label="Audio output: System default"
+          aria-haspopup="dialog">
+          <i class="bi bi-speaker" aria-hidden="true"></i>
+        </button><button
           id="mute"
           class="btn btn-sm"
           data-action="mute"
@@ -349,6 +353,26 @@
         aria-label="Audio playback"
       ></audio>
     </footer>
+    <dialog id="output-dialog" aria-labelledby="output-heading">
+      <header>
+        <h2 id="output-heading">Audio output</h2>
+        <button class="btn" data-close="output-dialog" aria-label="Close audio output">
+          <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+      </header>
+      <label for="output-device">Play through</label>
+      <select id="output-device" disabled>
+        <option value="">System default</option>
+      </select>
+      <div class="output-actions">
+        <button id="output-picker" class="btn btn-accent" hidden>Choose another device</button>
+        <button id="output-refresh" class="btn" hidden><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh devices</button>
+        <button id="output-permission" class="btn" hidden>Allow more devices</button>
+      </div>
+      <p id="output-permission-help" class="small muted" hidden>Some browsers require microphone permission to list speakers. Only if you choose Allow more devices, Music briefly opens the microphone to list outputs, immediately stops it, and does not record or upload audio.</p>
+      <p id="output-status" role="status" class="small"></p>
+      <p class="small muted mb-0">Connect Bluetooth or USB devices in system settings first. On Android, use the media notification’s output switcher (if available); on iPhone or iPad, use Control Center’s audio output menu. On a laptop, use your system sound settings if a device is not listed.</p>
+    </dialog>
     <dialog id="info">
       <header>
         <h2>Track info</h2>
@@ -420,7 +444,7 @@
         new history entry. Refresh also rereads this file. Songs opened outside
         the folder remain in this session only. A gentler volume curve gives
         balanced control throughout the range; new users start at 100%. Mute
-        keeps the selected level. Resume points for other songs stay in memory for up to 24
+        keeps the selected level. Use the speaker button to choose an available audio output or see system routing instructions. Resume points for other songs stay in memory for up to 24
         hours; the current song's position is also saved in browser storage
         on pause, seek and when the page is hidden. Replaying continues where
         you stopped, unless fewer than 15 seconds remained. Previous’s restart and repeat-one start at zero.
